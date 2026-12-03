@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Finanzen">
 <meta name="theme-color" content="#0f1115">
 <meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; manifest-src 'self'; worker-src 'self'">
 <title>Finanzen</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -44,7 +45,7 @@
       <label class="fld"><span>Dein Vorname (für die Begrüßung)</span>
         <input name="name" autocomplete="given-name">
       </label>
-      <label class="fld"><span>Passwort (mind. 8 Zeichen)</span>
+      <label class="fld"><span>Passwort (mind. 10 Zeichen)</span>
         <input name="password" type="password" autocomplete="new-password" required>
       </label>
       <label class="fld"><span>Passwort wiederholen</span>
@@ -58,7 +59,7 @@
       <button class="link" type="button" data-auth="login">Ich habe schon ein Konto</button>
     </form>
 
-    <p class="auth-note">Deine Daten sind mit deinem Passwort verschlüsselt. Es gibt kein Zurücksetzen – ohne das Passwort kommt niemand an die Daten, auch der Betreiber nicht. Jede Person sieht nur ihre eigenen Daten.</p>
+    <p class="auth-note">🔐 Deine Daten sind mit deinem Passwort verschlüsselt (AES-256) und verlassen dein Gerät nicht. Es gibt kein Zurücksetzen – ohne das Passwort kommt niemand an die Daten, auch der Betreiber nicht. Jede Person sieht nur ihre eigenen Daten.</p>
     <p class="auth-mode" id="authMode"></p>
   </div>
 </section>
@@ -72,6 +73,7 @@
     </div>
     <div class="top-r">
       <span class="sync" id="sync" title=""></span>
+      <button class="icon-btn" data-act="privacy" aria-label="Beträge verstecken" title="Beträge verstecken (z. B. unterwegs)">👁</button>
       <button class="icon-btn" data-act="lock" aria-label="Sperren">🔒</button>
     </div>
   </header>

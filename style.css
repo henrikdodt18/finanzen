@@ -210,3 +210,18 @@ svg.chart .xhair { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 3 3
 .tbl th, .tbl td { padding: 5px 4px; text-align: right; border-bottom: 1px solid var(--line); }
 .tbl th:first-child, .tbl td:first-child { text-align: left; }
 details summary { font-size: 13px; color: var(--text-2); cursor: pointer; margin-top: 8px; }
+
+/* ---------- Sicherheit ---------- */
+.pw-meter { margin-top: 2px; }
+.pw-bar { height: 5px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.pw-bar i { display: block; height: 100%; width: 0; border-radius: 3px; transition: width .2s; }
+.pw-meter small { display: block; font-size: 12.5px; color: var(--text-2); margin-top: 5px; padding-left: 4px; line-height: 1.35; }
+.note-card { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: 14px; padding: 12px 14px; margin: 4px 0 10px; font-size: 14px; }
+.note-card.bad { border-color: var(--bad); }
+.note-card b { display: block; }
+/* Beträge verstecken (Sichtschutz unterwegs) */
+body.hide-amounts #app .num, body.hide-amounts #app .amt, body.hide-amounts #app svg.chart text, body.hide-amounts #app .tbl td { filter: blur(8px); }
+body.hide-amounts #app svg.chart .s1, body.hide-amounts #app svg.chart .s2, body.hide-amounts #app svg.chart .s3, body.hide-amounts #app svg.chart .line, body.hide-amounts #app svg.chart .area { opacity: .15; }
+body.hide-amounts [data-act=privacy] { background: var(--accent); }
+/* App-Umschalter: Inhalt verdecken */
+body.shield #app, body.shield .sheet-wrap { visibility: hidden; }

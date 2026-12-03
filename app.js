@@ -11,8 +11,60 @@
 // ---------------------------------------------------------------- Hilfsfunktionen
 const $ = (s, r = document) => r.querySelector(s);
 const te = new TextEncoder(), td = new TextDecoder();
-const ITER = 310000;
-const LOCK_AFTER_MS = 5 * 60 * 1000;
+const ITER = 600000;            // PBKDF2-Runden (OWASP-Empfehlung für SHA-256)
+const BG_LOCK_MS = 60 * 1000;   // Sperre, wenn die App länger als 1 Minute im Hintergrund war
+const IDLE_OPTIONS = { 1: '1 Minute', 3: '3 Minuten', 5: '5 Minuten', 10: '10 Minuten' };
+const MIN_PW_BITS = 60;
+
+// Passwortstärke grob abschätzen (Bits). Name, Jahreszahlen, Wiederholungen und Allerweltswörter zählen nicht.
+const WEAK_PARTS = ['passwort', 'password', 'passw', 'qwertz', 'qwerty', 'asdf', 'hallo', 'hello', 'geheim', 'secret', 'finanz', 'geld', 'money', 'iloveyou', 'abc', 'admin', 'login', 'welcome', 'willkommen', 'sommer', 'winter', 'schatz', 'test'];
+function pwBits(pw, username = '', name = '') {
+  let rest = pw.toLowerCase();
+  for (const w of [normUser(username), (name || '').toLowerCase().trim(), ...WEAK_PARTS]) if (w.length >= 3) rest = rest.split(w).join('');
+  rest = rest.replace(/(19|20)\d\d/g, '')
+    .replace(/(.)\1{2,}/g, '$1')
+    .replace(/(?:0123456789|1234567890|abcdefghijklmnopqrstuvwxyz|9876543210)/g, '')
+    .replace(/(012|123|234|345|456|567|678|789|890|987|876|765|654|543|432|321|210)+/g, '1');
+  let pool = 0;
+  if (/[a-zäöüß]/.test(pw)) pool += 30;
+  if (/[A-ZÄÖÜ]/.test(pw)) pool += 26;
+  if (/\d/.test(pw)) pool += 10;
+  if (/[^a-zA-Z0-9äöüÄÖÜß]/.test(pw)) pool += 33;
+  return Math.round(new Set(rest).size < 3 ? rest.length * 2 : rest.length * Math.log2(Math.max(pool, 10)));
+}
+function pwRating(bits) {
+  if (bits < 40) return [1, 'schwach', 'var(--bad)'];
+  if (bits < MIN_PW_BITS) return [2, 'mittel – noch zu leicht', 'var(--warn)'];
+  if (bits < 90) return [3, 'gut', 'var(--good)'];
+  return [4, 'sehr gut', 'var(--good)'];
+}
+const PW_TIP = 'Tipp: Eine Passphrase aus 4 zufälligen Wörtern ist sicher und gut zu merken, z. B. „Kaffee-Fahrrad-Wolke-Tanne“. Nutze das Passwort nirgends sonst.';
+// Live-Anzeige unter einem Passwortfeld
+function attachMeter(input, getUser = () => '', getName = () => '') {
+  let m = input.parentElement.querySelector('.pw-meter');
+  if (!m) {
+    m = document.createElement('div');
+    m.className = 'pw-meter';
+    m.innerHTML = '<div class="pw-bar"><i></i></div><small></small>';
+    input.insertAdjacentElement('afterend', m);
+  }
+  const upd = () => {
+    const v = input.value;
+    if (!v) { m.querySelector('i').style.width = '0'; m.querySelector('small').textContent = PW_TIP; return; }
+    const [lvl, label, col] = pwRating(pwBits(v, getUser(), getName()));
+    m.querySelector('i').style.cssText = `width:${lvl * 25}%;background:${col}`;
+    m.querySelector('small').textContent = `Stärke: ${label}${lvl < 3 ? ' · länger machen oder mehr Wörter verwenden' : ''}`;
+  };
+  input.addEventListener('input', upd); upd();
+}
+
+// Schutz vor Passwort-Raten über die Anmeldemaske (wird mit jedem Fehlversuch länger)
+const Throttle = {
+  get() { try { return JSON.parse(localStorage.getItem('fc:fails')) || { n: 0, until: 0 }; } catch { return { n: 0, until: 0 }; } },
+  wait() { return Math.max(0, this.get().until - Date.now()); },
+  fail() { const f = this.get(); f.n++; if (f.n >= 5) f.until = Date.now() + Math.min(15 * 60, 30 * 2 ** (f.n - 5)) * 1000; localStorage.setItem('fc:fails', JSON.stringify(f)); },
+  ok() { localStorage.removeItem('fc:fails'); },
+};
 
 class UserError extends Error {}
 
@@ -212,17 +264,36 @@ async function login(username, password) {
   }
 }
 
+// Daten mit neuem Passwort bzw. neuer Rundenzahl neu verschlüsseln
+async function rekey(password) {
+  await saveChain;
+  const salt = newSalt();
+  const { key, auth } = await derive(password, salt, ITER);
+  const vault = await encryptData(key, D);
+  if (SERVER) {
+    const r = await api('PUT', 'vault/' + sess.id, { vault, base: sess.version, rekey: { salt, iter: ITER, auth } }, sess.auth).catch(() => null);
+    need(r, 'Keine Verbindung zum Server – das geht nur online.');
+    need(r.status !== 409, 'Die Daten wurden gerade auf einem anderen Gerät geändert. Bitte erneut versuchen.');
+    need(r.ok, 'Neu verschlüsseln fehlgeschlagen.');
+    sess.version = r.data.version;
+  }
+  Object.assign(sess, { key, auth, salt, iter: ITER });
+  Local.set(sess.id, { salt, iter: ITER, vault, version: sess.version, dirty: false });
+}
+
 // ---------------------------------------------------------------- Speichern & Abgleich
-let saveTimer = null, saveChain = Promise.resolve();
+let saveTimer = null, saveChain = Promise.resolve(), unsaved = false;
 function persist() {
   clearTimeout(saveTimer);
+  unsaved = true;
   setSync('saving');
-  saveTimer = setTimeout(() => { saveChain = saveChain.then(saveNow).catch(err => { console.error(err); setSync('error'); }); }, 250);
+  saveTimer = setTimeout(() => { saveChain = saveChain.then(() => saveNow()).catch(err => { console.error(err); setSync('error'); }); }, 250);
 }
-async function saveNow() {
-  if (!sess) return;
-  const s = sess;
-  const vault = await encryptData(s.key, D);
+// s/data werden beim Sperren übergeben, damit die letzte Änderung noch gespeichert wird
+async function saveNow(s = sess, data = D) {
+  if (!s || !data) return;
+  if (s === sess) unsaved = false;
+  const vault = await encryptData(s.key, data);
   const rec = { salt: s.salt, iter: s.iter, vault, version: s.version, dirty: SERVER };
   Local.set(s.id, rec);
   if (!SERVER) { setSync('local'); return; }
@@ -250,7 +321,7 @@ async function pull(conflict) {
     if (r.status === 401) { toast('Das Passwort wurde auf einem anderen Gerät geändert. Bitte neu anmelden.'); lock(); return; }
     if (!r.ok) return;
     const local = Local.get(s.id);
-    if (local && local.dirty && !conflict) { saveChain = saveChain.then(saveNow); return; }
+    if (local && local.dirty && !conflict) { saveChain = saveChain.then(() => saveNow()); return; }
     if (r.data.version !== s.version || conflict) {
       D = await decryptData(s.key, r.data.vault);
       s.version = r.data.version;
@@ -265,7 +336,7 @@ function setSync(state) {
   const el = $('#sync');
   if (!el) return;
   const map = {
-    saving: ['…', 'Speichert'], ok: ['☁︎ synchron', 'Mit dem Server abgeglichen'], local: ['📱 nur dieses Gerät', 'Daten liegen verschlüsselt nur auf diesem Gerät'],
+    saving: ['…', 'Speichert'], ok: ['☁︎ synchron', 'Mit dem Server abgeglichen'], local: ['📱 lokal', 'Daten liegen verschlüsselt nur auf diesem Gerät'],
     offline: ['⚠︎ offline', 'Keine Verbindung – wird später abgeglichen'], error: ['⚠︎ Fehler', 'Speichern fehlgeschlagen'],
   };
   const [t, title] = map[state] || ['', ''];
@@ -273,23 +344,40 @@ function setSync(state) {
 }
 
 function lock() {
+  const s = sess, d = D;
   clearTimeout(saveTimer);
+  if (s && unsaved) saveChain = saveChain.then(() => saveNow(s, d)).catch(() => {});
+  unsaved = false;
   sess = null; D = null;
+  clearTimeout(idleTimer);
   $('#app').hidden = true;
+  $('#view').innerHTML = '';
+  $('#tip').hidden = true;
   closeSheet();
   showAuth('login');
 }
 
-// Automatisch sperren, wenn die App länger im Hintergrund war
-let hiddenAt = 0;
+// Automatisch sperren: nach Inaktivität (einstellbar) und wenn die App länger im Hintergrund war
+let hiddenAt = 0, idleTimer = null;
+const idleMs = () => (D && D.settings && D.settings.idleMin || 3) * 60 * 1000;
+function resetIdle() {
+  if (!sess) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => { if (sess) { lock(); toast('Automatisch gesperrt'); } }, idleMs());
+}
+['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach(ev => document.addEventListener(ev, resetIdle, { passive: true, capture: true }));
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); if (sess) { clearTimeout(saveTimer); saveChain = saveChain.then(saveNow); } }
+  // Sichtschutz: Im App-Umschalter keine Beträge zeigen
+  document.body.classList.toggle('shield', document.hidden && !!sess);
+  if (document.hidden) { hiddenAt = Date.now(); if (sess && unsaved) { clearTimeout(saveTimer); saveChain = saveChain.then(() => saveNow()); } }
   else if (sess) {
-    if (Date.now() - hiddenAt > LOCK_AFTER_MS) lock();
-    else { bookRecurring() && persist(); pull(false); }
+    if (Date.now() - hiddenAt > Math.min(BG_LOCK_MS, idleMs())) lock();
+    else { resetIdle(); bookRecurring() && persist(); pull(false); }
   }
 });
-window.addEventListener('online', () => { if (sess) { const l = Local.get(sess.id); if (l && l.dirty) saveChain = saveChain.then(saveNow); else pull(false); } });
+window.addEventListener('pagehide', () => { if (sess) document.body.classList.add('shield'); });
+window.addEventListener('pageshow', () => document.body.classList.remove('shield'));
+window.addEventListener('online', () => { if (sess) { const l = Local.get(sess.id); if (l && l.dirty) saveChain = saveChain.then(() => saveNow()); else pull(false); } });
 
 // ---------------------------------------------------------------- Berechnungen
 const ACC_TYPES = {
@@ -498,7 +586,11 @@ function viewOverview() {
   const recent = D.tx.filter(t => ymOf(t.date) === m).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).slice(0, 5);
   const goals = D.goals.slice(0, 3);
 
-  return monthNav() + `
+  const lb = D.settings && D.settings.lastBackup;
+  const backupDue = !SERVER && (!lb || (Date.now() - new Date(lb + 'T12:00:00')) > 30 * 864e5) && D.tx.length >= 5;
+  const notes = (sess.weak ? `<button class="note-card bad" data-act="changePw">🔑 <span><b>Dein Passwort ist zu schwach.</b> Tippe hier, um es zu ändern – es ist der einzige Schutz deiner Daten.</span></button>` : '')
+    + (backupDue ? `<button class="note-card" data-act="exportBackup">💾 <span><b>${lb ? 'Letztes Backup vor über 30 Tagen.' : 'Noch kein Backup.'}</b> Tippe hier und speichere die Datei z. B. in iCloud Drive.</span></button>` : '');
+  return notes + monthNav() + `
   <div class="card hero">
     <p class="sub">Vermögen${m === ymOf(today) ? ' heute' : ' Ende ' + monthLabel(m)}</p>
     <p class="big num">${money(nw)}</p>
@@ -645,13 +737,14 @@ function viewMore() {
     <div class="list">${D.categories.map(c => `<button class="row" data-act="editCat" data-id="${c.id}"><span class="ico">${esc(c.icon)}</span><span class="mid"><b>${esc(c.name)}</b><small>${c.kind === 'in' ? 'Einnahme' : 'Ausgabe'}${c.budget ? ' · Budget ' + money(c.budget) : ''}</small></span></button>`).join('')}</div>
   </div>
   <div class="card menu"><div class="card-h"><h3>Daten</h3></div><div class="list">
-    ${item('exportBackup', '💾', 'Backup speichern', 'Verschlüsselte Sicherungsdatei')}
+    ${item('exportBackup', '💾', 'Backup speichern', 'Verschlüsselte Sicherungsdatei' + (D.settings && D.settings.lastBackup ? ' · zuletzt ' + shortDate(D.settings.lastBackup) : ''))}
     ${item('importBackup', '📥', 'Backup einspielen', 'Ersetzt die aktuellen Daten')}
     ${item('exportCsv', '📄', 'Buchungen als CSV', 'Für Excel/Numbers – unverschlüsselt!')}
   </div></div>
   <div class="card menu"><div class="card-h"><h3>Konto</h3></div><div class="list">
     ${item('editProfile', '👤', 'Name ändern', esc(D.profile.name || '–'))}
-    ${item('changePw', '🔑', 'Passwort ändern')}
+    ${item('changePw', '🔑', 'Passwort ändern', sess.weak ? '⚠︎ aktuelles Passwort ist zu schwach' : '')}
+    ${item('idleSetting', '⏱️', 'Automatisch sperren', `nach ${IDLE_OPTIONS[(D.settings && D.settings.idleMin) || 3]} ohne Bedienung`)}
     ${item('lock', '🔒', 'Abmelden')}
     ${item('deleteUser', '🗑️', 'Konto löschen', 'Löscht alle deine Daten endgültig')}
   </div>
@@ -980,31 +1073,23 @@ function goalMoveForm(g, sign) {
 function changePwForm() {
   form('Passwort ändern', [
     { name: 'old', label: 'Aktuelles Passwort', type: 'password' },
-    { name: 'pw', label: 'Neues Passwort (mind. 8 Zeichen)', type: 'password', ac: 'new-password' },
+    { name: 'pw', label: 'Neues Passwort (mind. 10 Zeichen)', type: 'password', ac: 'new-password' },
     { name: 'pw2', label: 'Neues Passwort wiederholen', type: 'password', ac: 'new-password' },
   ], async v => {
-    need(v.pw.length >= 8, 'Das neue Passwort muss mindestens 8 Zeichen haben.');
+    need(v.pw.length >= 10, 'Das neue Passwort muss mindestens 10 Zeichen haben.');
+    need(pwBits(v.pw, sess.username, D.profile.name) >= MIN_PW_BITS, 'Das neue Passwort ist noch zu leicht zu erraten. Mach es länger oder nimm mehrere Wörter.');
     need(v.pw === v.pw2, 'Die neuen Passwörter stimmen nicht überein.');
     busy(true);
     try {
       const chk = await derive(v.old, sess.salt, sess.iter);
       need(chk.auth === sess.auth, 'Das aktuelle Passwort ist falsch.');
-      await saveChain;
-      const salt = newSalt();
-      const { key, auth } = await derive(v.pw, salt, ITER);
-      const vault = await encryptData(key, D);
-      if (SERVER) {
-        const r = await api('PUT', 'vault/' + sess.id, { vault, base: sess.version, rekey: { salt, iter: ITER, auth } }, sess.auth).catch(() => null);
-        need(r, 'Keine Verbindung zum Server – das Passwort kann nur online geändert werden.');
-        need(r.status !== 409, 'Die Daten wurden gerade auf einem anderen Gerät geändert. Bitte erneut versuchen.');
-        need(r.ok, 'Passwort ändern fehlgeschlagen.');
-        sess.version = r.data.version;
-      }
-      Object.assign(sess, { key, auth, salt, iter: ITER });
-      Local.set(sess.id, { salt, iter: ITER, vault, version: sess.version, dirty: false });
+      await rekey(v.pw);
+      sess.weak = false;
+      render();
       toast('Passwort geändert ✓');
     } finally { busy(false); }
   });
+  attachMeter($('#sheetBody [name=pw]'), () => sess.username, () => D.profile.name);
 }
 
 // ---------------------------------------------------------------- Backup
@@ -1019,6 +1104,7 @@ async function exportBackup() {
   const vault = await encryptData(sess.key, D);
   const file = { app: 'finanz-cockpit', created: new Date().toISOString(), salt: sess.salt, iter: sess.iter, vault };
   download(`finanzen-backup-${todayISO()}.json`, JSON.stringify(file), 'application/json');
+  D.settings = { ...(D.settings || {}), lastBackup: todayISO() }; persist(); render();
   toast('Backup erstellt – zum Öffnen brauchst du dein Passwort.');
 }
 function importBackup() {
@@ -1044,6 +1130,7 @@ function importBackup() {
   inp.click();
 }
 function exportCsv() {
+  if (!confirm('Die CSV-Datei ist NICHT verschlüsselt – jeder, der sie öffnet, sieht deine Buchungen. Trotzdem erstellen?')) return;
   const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const rows = [['Datum', 'Art', 'Betrag', 'Kategorie', 'Konto', 'Zielkonto', 'Beschreibung'].join(';')];
   for (const t of [...D.tx].sort((a, b) => a.date.localeCompare(b.date))) {
@@ -1073,7 +1160,7 @@ document.addEventListener('click', e => {
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn) { UI.tab = tabBtn.dataset.tab; render(); window.scrollTo(0, 0); return; }
   const el = e.target.closest('[data-act]');
-  if (!el || !D && el.dataset.act !== 'closeSheet') return;
+  if (!el || !D && !['closeSheet', 'privacy'].includes(el.dataset.act)) return;
   const id = el.dataset.id;
   switch (el.dataset.act) {
     case 'closeSheet': closeSheet(); break;
@@ -1100,6 +1187,13 @@ document.addEventListener('click', e => {
     case 'exportCsv': exportCsv(); break;
     case 'changePw': changePwForm(); break;
     case 'deleteUser': deleteUser(); break;
+    case 'privacy': document.body.classList.toggle('hide-amounts'); localStorage.setItem('fc:hide', document.body.classList.contains('hide-amounts') ? '1' : ''); break;
+    case 'idleSetting':
+      form('Automatisch sperren', [
+        { name: 'idle', label: 'Sperren nach … ohne Bedienung', type: 'select', value: (D.settings && D.settings.idleMin) || 3, options: Object.entries(IDLE_OPTIONS) },
+        { name: 'info', type: 'note', html: 'Zusätzlich sperrt sich die App immer, wenn sie länger als 1 Minute im Hintergrund war.' },
+      ], v => { D.settings = { ...(D.settings || {}), idleMin: +v.idle }; persist(); resetIdle(); render(); });
+      break;
     case 'editProfile':
       form('Name ändern', [{ name: 'name', label: 'Vorname für die Begrüßung', value: D.profile.name, max: 30 }], v => { D.profile.name = v.name; persist(); render(); });
       break;
@@ -1126,6 +1220,8 @@ function showAuth(mode) {
   $('#authMode').textContent = SERVER ? '☁︎ Synchronisierung aktiv – deine Daten sind auf allen deinen Geräten verfügbar.' : '📱 Daten werden nur auf diesem Gerät gespeichert.';
 }
 document.querySelectorAll('[data-auth]').forEach(b => b.addEventListener('click', () => showAuth(b.dataset.auth)));
+// Alte Fehlermeldung ausblenden, sobald man weitertippt
+document.querySelectorAll('#auth form').forEach(f => f.addEventListener('input', () => { f.querySelector('.auth-err').textContent = ''; }));
 
 function enterApp() {
   localStorage.setItem('fc:last', sess.username);
@@ -1135,6 +1231,7 @@ function enterApp() {
   if (bookRecurring()) persist(); else setSync(SERVER ? 'ok' : 'local');
   render();
   window.scrollTo(0, 0);
+  resetIdle();
 }
 
 $('#loginForm').addEventListener('submit', async e => {
@@ -1143,9 +1240,21 @@ $('#loginForm').addEventListener('submit', async e => {
   const u = f.elements.username.value, p = f.elements.password.value;
   err.textContent = '';
   if (!u.trim() || !p) { err.textContent = 'Bitte Benutzername und Passwort eingeben.'; return; }
+  const wait = Throttle.wait();
+  if (wait) { err.textContent = `Zu viele Fehlversuche. Bitte warte noch ${Math.ceil(wait / 1000)} Sekunden.`; return; }
   busy(true);
-  try { await login(u, p); enterApp(); }
-  catch (ex) { err.textContent = ex instanceof UserError ? ex.message : 'Anmeldung fehlgeschlagen: ' + ex.message; }
+  try {
+    await login(u, p);
+    Throttle.ok();
+    sess.weak = pwBits(p, u, D.profile.name) < MIN_PW_BITS;
+    // Ältere Konten automatisch auf die stärkere Verschlüsselung umstellen
+    if (sess.iter < ITER) { try { await rekey(p); } catch (x) { console.warn('Hochstufen später', x); } }
+    enterApp();
+  }
+  catch (ex) {
+    if (ex instanceof UserError && /falsch/.test(ex.message)) Throttle.fail();
+    err.textContent = ex instanceof UserError ? ex.message : 'Anmeldung fehlgeschlagen: ' + ex.message;
+  }
   finally { busy(false); f.elements.password.value = ''; }
 });
 
@@ -1155,7 +1264,8 @@ $('#registerForm').addEventListener('submit', async e => {
   err.textContent = '';
   const u = v('username').trim();
   if (!/^[a-zA-Z0-9._\-äöüÄÖÜß@]{3,40}$/.test(u)) { err.textContent = 'Benutzername: 3–40 Zeichen (Buchstaben, Zahlen, . _ - @).'; return; }
-  if (v('password').length < 8) { err.textContent = 'Das Passwort muss mindestens 8 Zeichen haben.'; return; }
+  if (v('password').length < 10) { err.textContent = 'Das Passwort muss mindestens 10 Zeichen haben.'; return; }
+  if (pwBits(v('password'), u, v('name')) < MIN_PW_BITS) { err.textContent = 'Das Passwort ist noch zu leicht zu erraten. Mach es länger oder nimm mehrere Wörter.'; return; }
   if (v('password') !== v('password2')) { err.textContent = 'Die Passwörter stimmen nicht überein.'; return; }
   const start = v('start').trim() ? parseMoney(v('start')) : 0;
   if (Number.isNaN(start)) { err.textContent = 'Bitte einen gültigen Kontostand eingeben (z. B. 1.250,00).'; return; }
@@ -1166,6 +1276,11 @@ $('#registerForm').addEventListener('submit', async e => {
 });
 
 (async function start() {
+  // Nicht in fremden Seiten einbetten lassen (Schutz vor untergeschobenen Klicks)
+  if (window.top !== window.self) { document.body.innerHTML = '<p style="padding:40px;text-align:center">Bitte die App direkt öffnen.</p>'; return; }
+  if (localStorage.getItem('fc:hide')) document.body.classList.add('hide-amounts');
+  const rf = $('#registerForm');
+  attachMeter(rf.elements.password, () => rf.elements.username.value, () => rf.elements.name.value);
   if (!window.crypto || !crypto.subtle) {
     document.body.innerHTML = '<p style="padding:40px;text-align:center">Diese Seite muss über <b>https://</b> geöffnet werden, damit die Verschlüsselung funktioniert.</p>';
     return;
