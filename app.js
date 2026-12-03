@@ -136,7 +136,7 @@ function defaultData(name, start) {
   return {
     v: 1,
     profile: { name: name || '' },
-    accounts: [{ id: uid(), name: 'Girokonto', icon: '🏦', start: start || 0 }],
+    accounts: [{ id: uid(), type: 'giro', name: 'Girokonto', icon: '🏦', start: start || 0 }],
     categories: [...out, ...inc],
     tx: [],
     fixed: [],
@@ -292,6 +292,14 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', () => { if (sess) { const l = Local.get(sess.id); if (l && l.dirty) saveChain = saveChain.then(saveNow); else pull(false); } });
 
 // ---------------------------------------------------------------- Berechnungen
+const ACC_TYPES = {
+  giro: ['Girokonto', '🏦'],
+  spar: ['Sparkonto / Tagesgeld', '🐷'],
+  depot: ['Depot (ETF, Aktien)', '📈'],
+  bar: ['Bargeld', '💶'],
+};
+const accType = a => (a && ACC_TYPES[a.type]) ? a.type : 'giro';
+const isInvestAcc = a => ['spar', 'depot'].includes(accType(a));
 const catById = id => D.categories.find(c => c.id === id);
 const accById = id => D.accounts.find(a => a.id === id);
 
@@ -301,15 +309,19 @@ function accountBalance(acc, untilISO) {
     if (untilISO && t.date > untilISO) continue;
     if (t.kind === 'in' && t.acc === acc.id) b += t.amount;
     else if (t.kind === 'out' && t.acc === acc.id) b -= t.amount;
-    else if (t.kind === 'transfer') { if (t.acc === acc.id) b -= t.amount; if (t.toAcc === acc.id) b += t.amount; }
+    else if (t.kind === 'transfer' || t.kind === 'invest') { if (t.acc === acc.id) b -= t.amount; if (t.toAcc === acc.id) b += t.amount; }
+    else if (t.kind === 'value' && t.acc === acc.id) b += t.amount;
   }
   return b;
 }
 const netWorth = untilISO => D.accounts.reduce((s, a) => s + accountBalance(a, untilISO), 0);
 function monthSums(ym) {
-  let inc = 0, out = 0;
-  for (const t of D.tx) if (ymOf(t.date) === ym) { if (t.kind === 'in') inc += t.amount; else if (t.kind === 'out') out += t.amount; }
-  return { inc, out, net: inc - out };
+  let inc = 0, out = 0, inv = 0;
+  for (const t of D.tx) if (ymOf(t.date) === ym) {
+    if (t.kind === 'in') inc += t.amount; else if (t.kind === 'out') out += t.amount; else if (t.kind === 'invest') inv += t.amount;
+  }
+  // net = nicht ausgegeben (Grundlage der Sparquote), free = nach Investitionen wirklich frei
+  return { inc, out, inv, net: inc - out, free: inc - out - inv };
 }
 function spentByCat(ym) {
   const m = new Map();
@@ -331,7 +343,9 @@ function bookRecurring() {
       if (monthDiff(f.start, m) % (f.every || 1) !== 0) continue;
       const date = `${m}-${pad(Math.min(f.day || 1, daysIn(m)))}`;
       if (date > today) break;
-      D.tx.push({ id: uid(), date, amount: f.amount, kind: f.kind, cat: f.cat, acc: f.acc, note: f.name, fixed: f.id });
+      const t = { id: uid(), date, amount: f.amount, kind: f.kind, acc: f.acc, note: f.name, fixed: f.id };
+      if (f.kind === 'invest') t.toAcc = f.toAcc; else t.cat = f.cat;
+      D.tx.push(t);
       f.last = m; changed = true;
     }
   }
@@ -353,8 +367,8 @@ function niceMax(v) {
 function cashflowChart(endYm, n = 6) {
   const months = Array.from({ length: n }, (_, i) => addMonths(endYm, i - n + 1));
   const sums = months.map(monthSums);
-  const max = niceMax(Math.max(...sums.map(s => Math.max(s.inc, s.out)), 1));
-  const W = 340, H = 170, L = 34, B = 22, T = 6, ph = H - B - T, gw = (W - L) / n, bw = Math.min(16, gw / 3.2);
+  const max = niceMax(Math.max(...sums.map(s => Math.max(s.inc, s.out, s.inv)), 1));
+  const W = 340, H = 170, L = 34, B = 22, T = 6, ph = H - B - T, gw = (W - L) / n, bw = Math.min(13, gw / 4.2);
   let g = '';
   for (let i = 0; i <= 2; i++) {
     const y = T + ph - ph * i / 2;
@@ -362,16 +376,17 @@ function cashflowChart(endYm, n = 6) {
   }
   months.forEach((m, i) => {
     const cx = L + gw * i + gw / 2, s = sums[i];
-    const hi = ph * s.inc / max, ho = ph * s.out / max;
-    g += `<path class="s1" d="${roundTopBar(cx - bw - 1, T + ph - hi, bw, hi, 4)}"/>`;
-    g += `<path class="s2" d="${roundTopBar(cx + 1, T + ph - ho, bw, ho, 4)}"/>`;
+    const hi = ph * s.inc / max, ho = ph * s.out / max, hv = ph * s.inv / max;
+    g += `<path class="s1" d="${roundTopBar(cx - bw * 1.5 - 2, T + ph - hi, bw, hi, 4)}"/>`;
+    g += `<path class="s2" d="${roundTopBar(cx - bw / 2, T + ph - ho, bw, ho, 4)}"/>`;
+    g += `<path class="s3" d="${roundTopBar(cx + bw / 2 + 2, T + ph - hv, bw, hv, 4)}"/>`;
     g += `<text x="${cx}" y="${H - 6}" text-anchor="middle" ${m === endYm ? 'class="lbl"' : ''}>${monShort(m)}</text>`;
-    const tip = `<b>${esc(monthLabel(m))}</b><i style="background:var(--series-1)"></i>Einnahmen ${money(s.inc)}<br><i style="background:var(--series-2)"></i>Ausgaben ${money(s.out)}<br>Saldo ${signed(s.net)}`;
+    const tip = `<b>${esc(monthLabel(m))}</b><i style="background:var(--series-1)"></i>Einnahmen ${money(s.inc)}<br><i style="background:var(--series-2)"></i>Ausgaben ${money(s.out)}<br><i style="background:var(--series-3)"></i>Investiert ${money(s.inv)}<br>Frei ${signed(s.free)}`;
     g += `<rect class="hit" x="${L + gw * i}" y="0" width="${gw}" height="${H}" data-tip="${esc(tip)}"/>`;
   });
-  const table = `<table class="tbl"><tr><th>Monat</th><th>Einnahmen</th><th>Ausgaben</th><th>Saldo</th></tr>${months.map((m, i) => `<tr><td>${monShort(m)} ${m.slice(2, 4)}</td><td>${money(sums[i].inc)}</td><td>${money(sums[i].out)}</td><td>${signed(sums[i].net)}</td></tr>`).join('')}</table>`;
-  return `<div class="legend"><span><i style="background:var(--series-1)"></i>Einnahmen</span><span><i style="background:var(--series-2)"></i>Ausgaben</span></div>
-    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Einnahmen und Ausgaben der letzten ${n} Monate">${g}</svg>
+  const table = `<table class="tbl"><tr><th>Monat</th><th>Einnahmen</th><th>Ausgaben</th><th>Investiert</th><th>Frei</th></tr>${months.map((m, i) => `<tr><td>${monShort(m)} ${m.slice(2, 4)}</td><td>${money(sums[i].inc)}</td><td>${money(sums[i].out)}</td><td>${money(sums[i].inv)}</td><td>${signed(sums[i].free)}</td></tr>`).join('')}</table>`;
+  return `<div class="legend"><span><i style="background:var(--series-1)"></i>Einnahmen</span><span><i style="background:var(--series-2)"></i>Ausgaben</span><span><i style="background:var(--series-3)"></i>Investiert</span></div>
+    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Einnahmen, Ausgaben und Investitionen der letzten ${n} Monate">${g}</svg>
     <details><summary>Als Tabelle</summary>${table}</details>`;
 }
 
@@ -452,6 +467,13 @@ function monthNav() {
 
 function txRow(t) {
   const c = catById(t.cat), a = accById(t.acc), to = accById(t.toAcc);
+  if (t.kind === 'invest') {
+    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">💹</span><span class="mid"><b>${esc(t.note || 'Investiert')}</b><small>${esc(`Investiert · ${a ? a.name : '?'} → ${to ? to.name : '?'}${t.fixed ? ' · automatisch' : ''}`)}</small></span><span class="amt num">${money(t.amount)}</span></button>`;
+  }
+  if (t.kind === 'value') {
+    const up = t.amount >= 0;
+    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">${up ? '📈' : '📉'}</span><span class="mid"><b>${up ? 'Kursgewinn' : 'Kursverlust'}</b><small>${esc(`Wertänderung · ${a ? a.name : '?'}`)}</small></span><span class="amt num ${up ? 'pos' : ''}">${signed(t.amount)}</span></button>`;
+  }
   const icon = t.kind === 'transfer' ? '🔁' : c ? c.icon : '❔';
   const title = t.note || (t.kind === 'transfer' ? 'Umbuchung' : c ? c.name : 'Ohne Kategorie');
   const sub = t.kind === 'transfer'
@@ -470,6 +492,7 @@ function viewOverview() {
   const recent = D.tx.filter(t => ymOf(t.date) === m).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).slice(0, 5);
   const goals = D.goals.slice(0, 3);
   const fixedSum = D.fixed.filter(f => f.active && f.kind === 'out').reduce((x, f) => x + fixedMonthly(f), 0);
+  const planSum = D.fixed.filter(f => f.active && f.kind === 'invest').reduce((x, f) => x + fixedMonthly(f), 0);
 
   return monthNav() + `
   <div class="card hero">
@@ -477,13 +500,16 @@ function viewOverview() {
     <p class="big num">${money(nw)}</p>
     <p class="delta num">${signed(nw - nwPrev)} gegenüber Vormonat</p>
   </div>
-  <div class="tiles">
-    <div class="tile"><p class="sub">Einnahmen</p><b class="num">${money0(s.inc)}</b></div>
-    <div class="tile"><p class="sub">Ausgaben</p><b class="num">${money0(s.out)}</b></div>
-    <div class="tile"><p class="sub">Übrig</p><b class="num ${s.net >= 0 ? 'pos' : ''}">${money0(s.net)}</b><small>${rate === null ? '–' : `Sparquote ${rate} %`}</small></div>
+  <div class="tiles four">
+    <div class="tile"><p class="sub">Einnahmen</p><b class="num">${money(s.inc)}</b></div>
+    <div class="tile"><p class="sub">Ausgaben</p><b class="num">${money(s.out)}</b></div>
+    <div class="tile"><p class="sub">Investiert</p><b class="num">${money(s.inv)}</b></div>
+    <div class="tile"><p class="sub">Frei</p><b class="num ${s.free >= 0 ? 'pos' : 'over'}">${money(s.free)}</b></div>
+    <p class="tiles-note">${rate === null ? 'Sparquote: noch keine Einnahmen in diesem Monat' : `Sparquote <b>${rate} %</b> – so viel deiner Einnahmen hast du nicht ausgegeben (investiert + frei)`}</p>
   </div>
   <div class="card"><div class="card-h"><h3>Cashflow</h3><span class="sub">letzte 6 Monate</span></div>${cashflowChart(m)}</div>
   <div class="card"><div class="card-h"><h3>Ausgaben nach Kategorie</h3><button class="link" data-tab="budget">Budgets</button></div>${catBars(m)}</div>
+  ${investCard(endOf(m))}
   <div class="card"><div class="card-h"><h3>Vermögensverlauf</h3><span class="sub">12 Monate</span></div>${netWorthChart(m)}</div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
     <div class="list">${D.accounts.map(a => { const b = accountBalance(a, endOf(m)); return `<button class="row" data-act="editAcc" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b></span><span class="amt num ${b < 0 ? 'over' : ''}">${money(b)}</span></button>`; }).join('')}</div>
@@ -491,8 +517,27 @@ function viewOverview() {
   <div class="card"><div class="card-h"><h3>Letzte Buchungen</h3><button class="link" data-tab="tx">Alle</button></div>
     ${recent.length ? `<div class="list">${recent.map(txRow).join('')}</div>` : `<p class="empty">Noch keine Buchungen in diesem Monat.<br>Tippe auf <b>+</b>, um loszulegen.</p>`}
   </div>
-  ${fixedSum ? `<div class="card"><div class="card-h"><h3>Fixkosten</h3><button class="link" data-act="go" data-sec="fixed">Verwalten</button></div><p class="num"><b>${money(fixedSum)}</b> <span class="sub">pro Monat · ${s.inc ? Math.round(fixedSum / s.inc * 100) + ' % der Einnahmen' : ''}</span></p></div>` : ''}
+  ${fixedSum || planSum ? `<div class="card"><div class="card-h"><h3>Fixkosten</h3><button class="link" data-act="go" data-sec="fixed">Verwalten</button></div><p class="num"><b>${money(fixedSum)}</b> <span class="sub">pro Monat · ${s.inc ? Math.round(fixedSum / s.inc * 100) + ' % der Einnahmen' : ''}</span></p>${planSum ? `<p class="num" style="margin-top:4px"><b>${money(planSum)}</b> <span class="sub">pro Monat in Sparplänen</span></p>` : ''}</div>` : ''}
   ${goals.length ? `<div class="card"><div class="card-h"><h3>Sparziele</h3><button class="link" data-tab="goals">Alle</button></div>${goals.map(goalMini).join('')}</div>` : ''}`;
+}
+
+function investCard(untilISO) {
+  const accs = D.accounts.filter(isInvestAcc);
+  if (!accs.length) {
+    return `<div class="card"><div class="card-h"><h3>Investments</h3></div><p class="sub">Lege unter <b>Mehr → Konten</b> ein Depot oder Sparkonto an. Dann kannst du Sparpläne und Investitionen erfassen und siehst hier deine Gewinne.</p><div class="goal-actions"><button class="btn primary" data-act="newAcc" data-type="depot">+ Depot anlegen</button></div></div>`;
+  }
+  let total = 0, gainAll = 0;
+  const rows = accs.map(a => {
+    const val = accountBalance(a, untilISO);
+    const gain = D.tx.filter(t => t.kind === 'value' && t.acc === a.id && t.date <= untilISO).reduce((x, t) => x + t.amount, 0);
+    total += val; gainAll += gain;
+    const isDepot = accType(a) === 'depot';
+    return `<button class="row" data-act="${isDepot ? 'updateValue' : 'editAcc'}" data-id="${a.id}"><span class="ico">${esc(a.icon || ACC_TYPES[accType(a)][1])}</span><span class="mid"><b>${esc(a.name)}</b><small>${isDepot ? (gain ? `${gain > 0 ? 'Gewinn' : 'Verlust'} ${signed(gain)} · ` : '') + 'Tippen = Wert aktualisieren' : ACC_TYPES[accType(a)][0]}</small></span><span class="amt num">${money(val)}</span></button>`;
+  }).join('');
+  const paid = total - gainAll;
+  return `<div class="card"><div class="card-h"><h3>Investments</h3><span class="sub num">${money(total)}</span></div>
+    ${gainAll ? `<p class="sub num" style="margin:-6px 0 6px">Eingezahlt ${money(paid)} · <span class="${gainAll > 0 ? 'pos' : 'over'}">${gainAll > 0 ? 'Gewinn' : 'Verlust'} ${signed(gainAll)}${paid > 0 ? ` (${(gainAll / paid * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 })} %)` : ''}</span></p>` : ''}
+    <div class="list">${rows}</div></div>`;
 }
 
 function goalMini(g) {
@@ -503,7 +548,8 @@ function goalMini(g) {
 function viewTx() {
   const m = UI.month, q = UI.txSearch.trim().toLowerCase();
   let list = D.tx.filter(t => ymOf(t.date) === m);
-  if (UI.txFilter !== 'all') list = list.filter(t => t.kind === UI.txFilter);
+  if (UI.txFilter === 'invest') list = list.filter(t => t.kind === 'invest' || t.kind === 'value');
+  else if (UI.txFilter !== 'all') list = list.filter(t => t.kind === UI.txFilter);
   if (q) list = list.filter(t => {
     const c = catById(t.cat);
     return (t.note || '').toLowerCase().includes(q) || (c && c.name.toLowerCase().includes(q)) || moneyInput(t.amount).includes(q);
@@ -518,9 +564,9 @@ function viewTx() {
   if (day) html += '</div>';
   const chip = (k, l) => `<button class="chip ${UI.txFilter === k ? 'on' : ''}" data-act="txFilter" data-k="${k}">${l}</button>`;
   return monthNav() + `
-    <div class="tiles"><div class="tile"><p class="sub">Einnahmen</p><b class="num pos">${money0(s.inc)}</b></div><div class="tile"><p class="sub">Ausgaben</p><b class="num">${money0(s.out)}</b></div><div class="tile"><p class="sub">Saldo</p><b class="num">${money0(s.net)}</b></div></div>
+    <div class="tiles"><div class="tile"><p class="sub">Einnahmen</p><b class="num pos">${money0(s.inc)}</b></div><div class="tile"><p class="sub">Ausgaben</p><b class="num">${money0(s.out)}</b></div><div class="tile"><p class="sub">Investiert</p><b class="num">${money0(s.inv)}</b></div></div>
     <input class="search" id="txSearch" type="search" placeholder="Suchen …" value="${esc(UI.txSearch)}">
-    <div class="chips">${chip('all', 'Alle')}${chip('out', 'Ausgaben')}${chip('in', 'Einnahmen')}${chip('transfer', 'Umbuchungen')}</div>
+    <div class="chips">${chip('all', 'Alle')}${chip('out', 'Ausgaben')}${chip('in', 'Einnahmen')}${chip('invest', 'Investiert')}${chip('transfer', 'Umbuchungen')}</div>
     ${html || `<p class="empty">Keine Buchungen gefunden.</p>`}`;
 }
 
@@ -560,17 +606,19 @@ function viewGoals() {
 function viewMore() {
   const fixedOut = D.fixed.filter(f => f.active && f.kind === 'out').reduce((x, f) => x + fixedMonthly(f), 0);
   const fixedIn = D.fixed.filter(f => f.active && f.kind === 'in').reduce((x, f) => x + fixedMonthly(f), 0);
+  const fixedInv = D.fixed.filter(f => f.active && f.kind === 'invest').reduce((x, f) => x + fixedMonthly(f), 0);
   const item = (act, icon, title, sub = '', extra = '') => `<button class="row" data-act="${act}" ${extra}><span class="ico">${icon}</span><span class="mid"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="chev">›</span></button>`;
   return `
   <div class="card" id="sec-fixed"><div class="card-h"><h3>Fixkosten & Daueraufträge</h3><button class="link" data-act="newFixed">+ Neu</button></div>
-    <p class="sub" style="margin-bottom:6px">Werden am Fälligkeitstag automatisch gebucht. Pro Monat: −${money(fixedOut)}${fixedIn ? ` / +${money(fixedIn)}` : ''}</p>
+    <p class="sub" style="margin-bottom:6px">Werden am Fälligkeitstag automatisch gebucht. Pro Monat: −${money(fixedOut)}${fixedIn ? ` / +${money(fixedIn)}` : ''}${fixedInv ? ` / Sparpläne ${money(fixedInv)}` : ''}</p>
     <div class="list">${D.fixed.length ? D.fixed.map(f => {
       const c = catById(f.cat);
-      return `<button class="row" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(c ? c.icon : '🔁')}</span><span class="mid"><b>${esc(f.name)}</b><small>${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : '−'}${money(f.amount)}</span></button>`;
-    }).join('') : `<p class="empty">z. B. Miete, Handy, Netflix, Gehalt</p>`}</div>
+      const inv = f.kind === 'invest';
+      return `<button class="row" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(inv ? '💹' : c ? c.icon : '🔁')}</span><span class="mid"><b>${esc(f.name)}</b><small>${inv ? 'Sparplan · ' : ''}${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : inv ? '' : '−'}${money(f.amount)}</span></button>`;
+    }).join('') : `<p class="empty">z. B. Miete, Handy, Netflix, Gehalt, ETF-Sparplan</p>`}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
-    <div class="list">${D.accounts.map(a => `<button class="row" data-act="editAcc" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b></span><span class="amt num">${money(accountBalance(a))}</span></button>`).join('')}</div>
+    <div class="list">${D.accounts.map(a => `<button class="row" data-act="editAcc" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b><small>${ACC_TYPES[accType(a)][0]}</small></span><span class="amt num">${money(accountBalance(a))}</span></button>`).join('')}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Kategorien</h3><button class="link" data-act="newCat">+ Kategorie</button></div>
     <div class="list">${D.categories.map(c => `<button class="row" data-act="editCat" data-id="${c.id}"><span class="ico">${esc(c.icon)}</span><span class="mid"><b>${esc(c.name)}</b><small>${c.kind === 'in' ? 'Einnahme' : 'Ausgabe'}${c.budget ? ' · Budget ' + money(c.budget) : ''}</small></span></button>`).join('')}</div>
@@ -616,12 +664,13 @@ $('#sheetWrap').addEventListener('click', e => { if (e.target.id === 'sheetWrap'
  * form(title, fields, onSave, opts)
  * field: { name, label, type: text|money|date|select|seg|check|emoji, value, options:[[v,l]], placeholder, show:(vals)=>bool }
  */
-function form(title, fields, onSave, { onDelete, deleteLabel = 'Löschen', saveLabel = 'Speichern' } = {}) {
+function form(title, fields, onSave, { onDelete, deleteLabel = 'Löschen', saveLabel = 'Speichern', extra } = {}) {
   const fld = f => {
     const v = f.value ?? '';
     let input;
     switch (f.type) {
-      case 'money': input = `<input name="${f.name}" inputmode="decimal" value="${esc(moneyInput(v))}" placeholder="${esc(f.placeholder || '0,00')}" class="${f.big ? 'amount-in' : ''}" autocomplete="off">`; break;
+      case 'note': return `<p class="sub" data-f="${f.name}">${f.html}</p>`;
+      case 'money': input = `<input name="${f.name}" inputmode="${f.signed ? 'text' : 'decimal'}" value="${esc(moneyInput(v))}" placeholder="${esc(f.placeholder || '0,00')}" class="${f.big ? 'amount-in' : ''}" autocomplete="off">`; break;
       case 'date': input = `<input name="${f.name}" type="date" value="${esc(v)}">`; break;
       case 'select': input = `<select name="${f.name}">${f.options.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(ov) === String(v) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select>`; break;
       case 'seg': return `<div class="seg" data-seg="${f.name}">${f.options.map(([ov, ol]) => `<button type="button" data-v="${esc(ov)}" class="${String(ov) === String(v) ? 'on' : ''}">${esc(ol)}</button>`).join('')}<input type="hidden" name="${f.name}" value="${esc(v)}"></div>`;
@@ -632,7 +681,7 @@ function form(title, fields, onSave, { onDelete, deleteLabel = 'Löschen', saveL
     return `<label class="fld" data-f="${f.name}"><span>${esc(f.label)}</span>${input}</label>`;
   };
   openSheet(title, `<form class="form" novalidate>${fields.map(fld).join('')}<p class="form-err"></p>
-    <div class="form-actions"><button class="btn primary big" type="submit">${esc(saveLabel)}</button>${onDelete ? `<button class="btn danger" type="button" data-del>${esc(deleteLabel)}</button>` : ''}</div></form>`);
+    <div class="form-actions"><button class="btn primary big" type="submit">${esc(saveLabel)}</button>${extra ? `<button class="btn" type="button" data-extra>${esc(extra.label)}</button>` : ''}${onDelete ? `<button class="btn danger" type="button" data-del>${esc(deleteLabel)}</button>` : ''}</div></form>`);
   const f = $('#sheetBody form');
   const values = () => {
     const o = {};
@@ -666,29 +715,35 @@ function form(title, fields, onSave, { onDelete, deleteLabel = 'Löschen', saveL
       f.querySelector('.form-err').textContent = err instanceof UserError ? err.message : 'Fehler: ' + err.message;
     }
   });
+  if (extra) f.querySelector('[data-extra]').addEventListener('click', extra.onClick);
   if (onDelete) f.querySelector('[data-del]').addEventListener('click', async () => { if (await onDelete() !== false) closeSheet(); });
   const first = f.querySelector('input.amount-in');
   if (first && !first.value) setTimeout(() => first.focus(), 250);
 }
 const need = (cond, msg) => { if (!cond) throw new UserError(msg); };
 const catOptions = kind => D.categories.filter(c => c.kind === kind).map(c => [c.id, `${c.icon} ${c.name}`]);
-const accOptions = () => D.accounts.map(a => [a.id, `${a.icon || '🏦'} ${a.name}`]);
+const accOptions = (filter = () => true) => D.accounts.filter(filter).map(a => [a.id, `${a.icon || '🏦'} ${a.name}`]);
 function setCatSelect(f, kind) {
   const sel = f.elements.cat; if (!sel) return;
   sel.innerHTML = catOptions(kind).map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
 }
 
-function txForm(t) {
+function txForm(t, preset) {
+  if (t && t.kind === 'value') return valueTxForm(t);
   const isNew = !t;
-  t = t || { kind: 'out', date: UI.month === ymOf(todayISO()) ? todayISO() : `${UI.month}-01`, acc: D.accounts[0]?.id, cat: catOptions('out')[0]?.[0] };
+  const mainAcc = D.accounts.find(a => !isInvestAcc(a)) || D.accounts[0];
+  const invAccs = D.accounts.filter(isInvestAcc);
+  t = t || { kind: 'out', date: UI.month === ymOf(todayISO()) ? todayISO() : `${UI.month}-01`, acc: mainAcc?.id, cat: catOptions('out')[0]?.[0], ...preset };
   form(isNew ? 'Neue Buchung' : 'Buchung bearbeiten', [
-    { name: 'kind', type: 'seg', value: t.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['transfer', 'Umbuchung']], onChange: (k, f) => { if (k !== 'transfer') setCatSelect(f, k); } },
+    { name: 'kind', type: 'seg', value: t.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['invest', 'Investieren'], ['transfer', 'Umbuchung']], onChange: (k, f) => { if (k === 'in' || k === 'out') setCatSelect(f, k); } },
     { name: 'amount', label: 'Betrag in €', type: 'money', value: t.amount, big: true },
-    { name: 'note', label: 'Beschreibung', value: t.note, placeholder: 'z. B. Rewe, Tankstelle …', max: 80 },
-    { name: 'cat', label: 'Kategorie', type: 'select', value: t.cat, options: catOptions(t.kind === 'transfer' ? 'out' : t.kind), show: v => v.kind !== 'transfer' },
-    { name: 'acc', label: 'Konto', type: 'select', value: t.acc, options: accOptions(), show: v => v.kind !== 'transfer' },
-    { name: 'from', label: 'Von Konto', type: 'select', value: t.acc, options: accOptions(), show: v => v.kind === 'transfer' },
-    { name: 'toAcc', label: 'Auf Konto', type: 'select', value: t.toAcc || D.accounts[1]?.id, options: accOptions(), show: v => v.kind === 'transfer' },
+    { name: 'note', label: 'Beschreibung', value: t.note, placeholder: 'z. B. Rewe, Tankstelle, MSCI World …', max: 80 },
+    { name: 'cat', label: 'Kategorie', type: 'select', value: t.cat, options: catOptions(t.kind === 'in' ? 'in' : 'out'), show: v => v.kind === 'in' || v.kind === 'out' },
+    { name: 'acc', label: 'Konto', type: 'select', value: t.acc, options: accOptions(), show: v => v.kind === 'in' || v.kind === 'out' },
+    { name: 'from', label: 'Von Konto', type: 'select', value: t.acc, options: accOptions(), show: v => v.kind === 'transfer' || v.kind === 'invest' },
+    { name: 'toAcc', label: 'Auf Konto', type: 'select', value: t.toAcc || D.accounts.find(a => a.id !== t.acc)?.id, options: accOptions(), show: v => v.kind === 'transfer' },
+    { name: 'invTo', label: 'In Depot / Sparkonto', type: 'select', value: t.kind === 'invest' ? t.toAcc : invAccs[0]?.id, options: accOptions(isInvestAcc), show: v => v.kind === 'invest' && invAccs.length > 0 },
+    { name: 'invHint', type: 'note', html: 'Du hast noch kein Depot oder Sparkonto. Lege eins an unter <b>Mehr → Konten → + Konto</b> (Kontoart „Depot“).', show: v => v.kind === 'invest' && !invAccs.length },
     { name: 'date', label: 'Datum', type: 'date', value: t.date },
   ], v => {
     need(v.amount > 0, 'Bitte einen Betrag größer als 0 eingeben.');
@@ -697,6 +752,10 @@ function txForm(t) {
     if (v.kind === 'transfer') {
       need(v.from !== v.toAcc, 'Bitte zwei verschiedene Konten wählen.');
       Object.assign(rec, { acc: v.from, toAcc: v.toAcc });
+    } else if (v.kind === 'invest') {
+      need(invAccs.length, 'Lege zuerst ein Depot oder Sparkonto an (Mehr → Konten).');
+      need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
+      Object.assign(rec, { acc: v.from, toAcc: v.invTo });
     } else Object.assign(rec, { acc: v.acc, cat: v.cat });
     if (isNew) D.tx.push(rec); else D.tx[D.tx.findIndex(x => x.id === t.id)] = rec;
     UI.month = ymOf(rec.date);
@@ -705,21 +764,30 @@ function txForm(t) {
   }, isNew ? {} : { onDelete: () => { if (!confirm('Buchung löschen?')) return false; D.tx = D.tx.filter(x => x.id !== t.id); persist(); render(); } });
 }
 
-function accForm(a) {
+function accForm(a, presetType) {
   const isNew = !a;
-  a = a || { icon: '🏦', start: 0 };
+  a = a || { type: presetType || 'giro', icon: ACC_TYPES[presetType || 'giro'][1], start: 0 };
   const cur = isNew ? 0 : accountBalance(a);
+  const wasDepot = !isNew && accType(a) === 'depot';
   form(isNew ? 'Neues Konto' : 'Konto bearbeiten', [
-    { name: 'name', label: 'Name', value: a.name, placeholder: 'z. B. Tagesgeld, Depot, Bargeld', max: 40 },
-    { name: 'icon', label: 'Symbol (Emoji)', value: a.icon, max: 4 },
-    { name: 'bal', label: 'Aktueller Kontostand in € (bei Krediten negativ)', type: 'money', value: cur },
+    { name: 'type', label: 'Kontoart', type: 'select', value: accType(a), options: Object.entries(ACC_TYPES).map(([k, [l, i]]) => [k, `${i} ${l}`]) },
+    { name: 'name', label: 'Name', value: a.name, placeholder: 'z. B. Sparkasse, Trade Republic, ETF-Depot', max: 40 },
+    { name: 'icon', label: 'Symbol (Emoji, leer = passend zur Kontoart)', value: a.icon, max: 4 },
+    { name: 'bal', label: 'Aktueller Kontostand in € (bei Krediten negativ)', type: 'money', value: cur, show: v => !(wasDepot && v.type === 'depot') },
+    { name: 'depHint', type: 'note', html: 'Den aktuellen Depotwert trägst du über <b>„Depotwert aktualisieren“</b> ein – dann wird die Veränderung als Kursgewinn bzw. -verlust verbucht.', show: v => wasDepot && v.type === 'depot' },
   ], v => {
     need(v.name, 'Bitte einen Namen eingeben.');
-    need(!Number.isNaN(v.bal), 'Bitte einen gültigen Kontostand eingeben.');
-    if (isNew) D.accounts.push({ id: uid(), name: v.name, icon: v.icon || '🏦', start: v.bal });
-    else { a.name = v.name; a.icon = v.icon || '🏦'; a.start = (a.start || 0) + (v.bal - cur); }
+    const keepBal = wasDepot && v.type === 'depot';
+    need(keepBal || !Number.isNaN(v.bal), 'Bitte einen gültigen Kontostand eingeben.');
+    const icon = v.icon || ACC_TYPES[v.type][1];
+    if (isNew) D.accounts.push({ id: uid(), type: v.type, name: v.name, icon, start: v.bal });
+    else {
+      Object.assign(a, { type: v.type, name: v.name, icon });
+      if (!keepBal) a.start = (a.start || 0) + (v.bal - cur);
+    }
     persist(); render();
   }, isNew ? {} : {
+    extra: wasDepot ? { label: '📈 Depotwert aktualisieren', onClick: () => valueForm(a) } : undefined,
     onDelete: () => {
       if (D.accounts.length === 1) { alert('Das letzte Konto kann nicht gelöscht werden.'); return false; }
       const n = D.tx.filter(t => t.acc === a.id || t.toAcc === a.id).length;
@@ -730,6 +798,36 @@ function accForm(a) {
       persist(); render();
     },
   });
+}
+
+// Aktuellen Depotwert eintragen → Differenz wird als Kursgewinn/-verlust gebucht
+function valueForm(a) {
+  const cur = accountBalance(a);
+  form(`Depotwert: ${a.name}`, [
+    { name: 'info', type: 'note', html: `Bisher in der App: <b>${money(cur)}</b>. Trag den Wert ein, den dir deine Bank oder App gerade anzeigt.` },
+    { name: 'val', label: 'Aktueller Depotwert in €', type: 'money', big: true },
+    { name: 'date', label: 'Stand vom', type: 'date', value: todayISO() },
+  ], v => {
+    need(!Number.isNaN(v.val) && v.val >= 0, 'Bitte den aktuellen Depotwert eingeben.');
+    need(/^\d{4}-\d{2}-\d{2}$/.test(v.date), 'Bitte ein Datum wählen.');
+    const diff = Math.round((v.val - accountBalance(a, v.date)) * 100) / 100;
+    if (!diff) { toast('Der Wert ist unverändert.'); return; }
+    D.tx.push({ id: uid(), date: v.date, amount: diff, kind: 'value', acc: a.id });
+    persist(); render();
+    toast(diff > 0 ? `📈 Kursgewinn ${signed(diff)} gebucht` : `📉 Kursverlust ${signed(diff)} gebucht`);
+  }, { saveLabel: 'Wert übernehmen' });
+}
+function valueTxForm(t) {
+  const a = accById(t.acc);
+  form('Wertänderung bearbeiten', [
+    { name: 'info', type: 'note', html: `Depot: <b>${esc(a ? a.name : '?')}</b>. Gewinn positiv, Verlust mit Minus (z. B. -120,50).` },
+    { name: 'amount', label: 'Gewinn / Verlust in €', type: 'money', signed: true, value: t.amount },
+    { name: 'date', label: 'Datum', type: 'date', value: t.date },
+  ], v => {
+    need(!Number.isNaN(v.amount) && v.amount !== 0, 'Bitte einen Betrag eingeben.');
+    Object.assign(t, { amount: Math.round(v.amount * 100) / 100, date: v.date });
+    persist(); render();
+  }, { onDelete: () => { if (!confirm('Wertänderung löschen?')) return false; D.tx = D.tx.filter(x => x.id !== t.id); persist(); render(); } });
 }
 
 function catForm(c) {
@@ -765,21 +863,30 @@ function budgetForm(c) {
 function fixedForm(fx) {
   const isNew = !fx;
   const cur = ymOf(todayISO());
-  fx = fx || { kind: 'out', every: 1, day: 1, active: true, acc: D.accounts[0]?.id, cat: catOptions('out')[0]?.[0], start: cur };
-  form(isNew ? 'Neue Fixkosten' : 'Fixkosten bearbeiten', [
-    { name: 'kind', type: 'seg', value: fx.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme']], onChange: (k, f) => setCatSelect(f, k) },
-    { name: 'name', label: 'Bezeichnung', value: fx.name, placeholder: 'z. B. Miete, Netflix, Gehalt', max: 60 },
+  const invAccs = D.accounts.filter(isInvestAcc);
+  fx = fx || { kind: 'out', every: 1, day: 1, active: true, acc: (D.accounts.find(a => !isInvestAcc(a)) || D.accounts[0])?.id, cat: catOptions('out')[0]?.[0], start: cur };
+  form(isNew ? 'Neue Fixkosten / Sparplan' : (fx.kind === 'invest' ? 'Sparplan bearbeiten' : 'Fixkosten bearbeiten'), [
+    { name: 'kind', type: 'seg', value: fx.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['invest', 'Sparplan']], onChange: (k, f) => { if (k !== 'invest') setCatSelect(f, k); } },
+    { name: 'name', label: 'Bezeichnung', value: fx.name, placeholder: 'z. B. Miete, Netflix, Gehalt, MSCI World', max: 60 },
     { name: 'amount', label: 'Betrag in €', type: 'money', value: fx.amount },
     { name: 'every', label: 'Rhythmus', type: 'select', value: fx.every, options: Object.entries(INTERVALS) },
     { name: 'day', label: 'Am Tag des Monats', type: 'select', value: fx.day, options: Array.from({ length: 31 }, (_, i) => [i + 1, `${i + 1}.`]) },
     { name: 'start', label: 'Erste Buchung im Monat', type: 'select', value: fx.start, options: Array.from({ length: 25 }, (_, i) => addMonths(cur, i - 12)).map(m => [m, monthLabel(m)]) },
-    { name: 'cat', label: 'Kategorie', type: 'select', value: fx.cat, options: catOptions(fx.kind) },
-    { name: 'acc', label: 'Konto', type: 'select', value: fx.acc, options: accOptions() },
+    { name: 'cat', label: 'Kategorie', type: 'select', value: fx.cat, options: catOptions(fx.kind === 'in' ? 'in' : 'out'), show: v => v.kind !== 'invest' },
+    { name: 'acc', label: 'Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind !== 'invest' },
+    { name: 'from', label: 'Von Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'invest' },
+    { name: 'invTo', label: 'In Depot / Sparkonto', type: 'select', value: fx.toAcc || invAccs[0]?.id, options: accOptions(isInvestAcc), show: v => v.kind === 'invest' && invAccs.length > 0 },
+    { name: 'invHint', type: 'note', html: 'Für einen Sparplan brauchst du ein Depot oder Sparkonto: <b>Mehr → Konten → + Konto</b>.', show: v => v.kind === 'invest' && !invAccs.length },
     { name: 'active', label: 'Aktiv (automatisch buchen)', type: 'check', value: fx.active },
   ], v => {
     need(v.name, 'Bitte eine Bezeichnung eingeben.');
     need(v.amount > 0, 'Bitte einen Betrag größer als 0 eingeben.');
-    const rec = { name: v.name, amount: Math.round(v.amount * 100) / 100, kind: v.kind, every: +v.every, day: +v.day, cat: v.cat, acc: v.acc, active: v.active };
+    let rec = { name: v.name, amount: Math.round(v.amount * 100) / 100, kind: v.kind, every: +v.every, day: +v.day, cat: v.cat, acc: v.acc, toAcc: undefined, active: v.active };
+    if (v.kind === 'invest') {
+      need(invAccs.length, 'Lege zuerst ein Depot oder Sparkonto an (Mehr → Konten).');
+      need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
+      rec = { ...rec, cat: undefined, acc: v.from, toAcc: v.invTo };
+    }
     if (isNew) D.fixed.push({ id: uid(), ...rec, start: v.start, last: null });
     else {
       if (v.start !== fx.start) { fx.start = v.start; fx.last = null; }
@@ -898,7 +1005,7 @@ function exportCsv() {
   const rows = [['Datum', 'Art', 'Betrag', 'Kategorie', 'Konto', 'Zielkonto', 'Beschreibung'].join(';')];
   for (const t of [...D.tx].sort((a, b) => a.date.localeCompare(b.date))) {
     const amt = (t.kind === 'out' ? -t.amount : t.amount).toFixed(2).replace('.', ',');
-    rows.push([t.date, { in: 'Einnahme', out: 'Ausgabe', transfer: 'Umbuchung' }[t.kind], amt, catById(t.cat)?.name, accById(t.acc)?.name, accById(t.toAcc)?.name, t.note].map(q).join(';'));
+    rows.push([t.date, { in: 'Einnahme', out: 'Ausgabe', transfer: 'Umbuchung', invest: 'Investition', value: 'Wertänderung Depot' }[t.kind], amt, catById(t.cat)?.name, accById(t.acc)?.name, accById(t.toAcc)?.name, t.note].map(q).join(';'));
   }
   download(`buchungen-${todayISO()}.csv`, '﻿' + rows.join('\r\n'), 'text/csv');
 }
@@ -932,7 +1039,8 @@ document.addEventListener('click', e => {
     case 'newTx': txForm(); break;
     case 'editTx': txForm(D.tx.find(t => t.id === id)); break;
     case 'txFilter': UI.txFilter = el.dataset.k; render(); break;
-    case 'newAcc': accForm(); break;
+    case 'newAcc': accForm(null, el.dataset.type); break;
+    case 'updateValue': valueForm(accById(id)); break;
     case 'editAcc': accForm(accById(id)); break;
     case 'newCat': catForm(); break;
     case 'editCat': catForm(catById(id)); break;

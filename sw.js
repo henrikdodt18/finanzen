@@ -1,6 +1,6 @@
 // Offline-Fähigkeit: App-Dateien werden zwischengespeichert, aber immer zuerst frisch geladen.
 // Finanzdaten (/api/…) werden hier nie zwischengespeichert.
-const CACHE = 'finanzen-v1';
+const CACHE = 'finanzen-v2';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
