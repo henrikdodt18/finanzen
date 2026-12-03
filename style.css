@@ -225,3 +225,4 @@ body.hide-amounts #app svg.chart .s1, body.hide-amounts #app svg.chart .s2, body
 body.hide-amounts [data-act=privacy] { background: var(--accent); }
 /* App-Umschalter: Inhalt verdecken */
 body.shield #app, body.shield .sheet-wrap { visibility: hidden; }
+.row.dim { opacity: .55; }
