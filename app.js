@@ -330,6 +330,12 @@ function spentByCat(ym) {
 }
 const INTERVALS = { 1: 'monatlich', 3: 'vierteljährlich', 6: 'halbjährlich', 12: 'jährlich' };
 const fixedMonthly = f => f.amount / (f.every || 1);
+// Letzter Monat, in dem ein Dauerauftrag schon gebucht wurde (verhindert Doppelbuchungen)
+function lastBookedMonth(fid, fromYm) {
+  let last = null;
+  for (const t of D.tx) if (t.fixed === fid) { const m = ymOf(t.date); if (monthDiff(fromYm, m) >= 0 && (!last || m > last)) last = m; }
+  return last;
+}
 
 // Fixkosten & Daueraufträge automatisch buchen, sobald sie fällig sind
 function bookRecurring() {
@@ -344,7 +350,7 @@ function bookRecurring() {
       const date = `${m}-${pad(Math.min(f.day || 1, daysIn(m)))}`;
       if (date > today) break;
       const t = { id: uid(), date, amount: f.amount, kind: f.kind, acc: f.acc, note: f.name, fixed: f.id };
-      if (f.kind === 'invest') t.toAcc = f.toAcc; else t.cat = f.cat;
+      if (f.kind === 'invest' || f.kind === 'transfer') t.toAcc = f.toAcc; else t.cat = f.cat;
       D.tx.push(t);
       f.last = m; changed = true;
     }
@@ -468,7 +474,7 @@ function monthNav() {
 function txRow(t) {
   const c = catById(t.cat), a = accById(t.acc), to = accById(t.toAcc);
   if (t.kind === 'invest') {
-    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">💹</span><span class="mid"><b>${esc(t.note || 'Investiert')}</b><small>${esc(`Investiert · ${a ? a.name : '?'} → ${to ? to.name : '?'}${t.fixed ? ' · automatisch' : ''}`)}</small></span><span class="amt num">${money(t.amount)}</span></button>`;
+    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">💹</span><span class="mid"><b>${esc(t.note || 'Investiert')}</b><small>${esc(`Investiert · ${a ? a.name : '?'} → ${to ? to.name : '?'}${t.fixed ? ' · 🔁 Dauerauftrag' : ''}`)}</small></span><span class="amt num">${money(t.amount)}</span></button>`;
   }
   if (t.kind === 'value') {
     const up = t.amount >= 0;
@@ -476,9 +482,9 @@ function txRow(t) {
   }
   const icon = t.kind === 'transfer' ? '🔁' : c ? c.icon : '❔';
   const title = t.note || (t.kind === 'transfer' ? 'Umbuchung' : c ? c.name : 'Ohne Kategorie');
-  const sub = t.kind === 'transfer'
+  const sub = (t.kind === 'transfer'
     ? `${a ? a.name : '?'} → ${to ? to.name : '?'}`
-    : `${c ? c.name : 'Ohne Kategorie'}${D.accounts.length > 1 && a ? ' · ' + a.name : ''}${t.fixed ? ' · automatisch' : ''}`;
+    : `${c ? c.name : 'Ohne Kategorie'}${D.accounts.length > 1 && a ? ' · ' + a.name : ''}`) + (t.fixed ? ' · 🔁 Dauerauftrag' : '');
   const amt = t.kind === 'in' ? `<span class="amt num pos">+${money(t.amount)}</span>` : t.kind === 'out' ? `<span class="amt num">−${money(t.amount)}</span>` : `<span class="amt num muted">${money(t.amount)}</span>`;
   return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">${esc(icon)}</span><span class="mid"><b>${esc(title)}</b><small>${esc(sub)}</small></span>${amt}</button>`;
 }
@@ -491,8 +497,6 @@ function viewOverview() {
   const rate = s.inc > 0 ? Math.round(s.net / s.inc * 100) : null;
   const recent = D.tx.filter(t => ymOf(t.date) === m).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id)).slice(0, 5);
   const goals = D.goals.slice(0, 3);
-  const fixedSum = D.fixed.filter(f => f.active && f.kind === 'out').reduce((x, f) => x + fixedMonthly(f), 0);
-  const planSum = D.fixed.filter(f => f.active && f.kind === 'invest').reduce((x, f) => x + fixedMonthly(f), 0);
 
   return monthNav() + `
   <div class="card hero">
@@ -507,6 +511,7 @@ function viewOverview() {
     <div class="tile"><p class="sub">Frei</p><b class="num ${s.free >= 0 ? 'pos' : 'over'}">${money(s.free)}</b></div>
     <p class="tiles-note">${rate === null ? 'Sparquote: noch keine Einnahmen in diesem Monat' : `Sparquote <b>${rate} %</b> – so viel deiner Einnahmen hast du nicht ausgegeben (investiert + frei)`}</p>
   </div>
+  ${standingCard(m)}
   <div class="card"><div class="card-h"><h3>Cashflow</h3><span class="sub">letzte 6 Monate</span></div>${cashflowChart(m)}</div>
   <div class="card"><div class="card-h"><h3>Ausgaben nach Kategorie</h3><button class="link" data-tab="budget">Budgets</button></div>${catBars(m)}</div>
   ${investCard(endOf(m))}
@@ -517,8 +522,22 @@ function viewOverview() {
   <div class="card"><div class="card-h"><h3>Letzte Buchungen</h3><button class="link" data-tab="tx">Alle</button></div>
     ${recent.length ? `<div class="list">${recent.map(txRow).join('')}</div>` : `<p class="empty">Noch keine Buchungen in diesem Monat.<br>Tippe auf <b>+</b>, um loszulegen.</p>`}
   </div>
-  ${fixedSum || planSum ? `<div class="card"><div class="card-h"><h3>Fixkosten</h3><button class="link" data-act="go" data-sec="fixed">Verwalten</button></div><p class="num"><b>${money(fixedSum)}</b> <span class="sub">pro Monat · ${s.inc ? Math.round(fixedSum / s.inc * 100) + ' % der Einnahmen' : ''}</span></p>${planSum ? `<p class="num" style="margin-top:4px"><b>${money(planSum)}</b> <span class="sub">pro Monat in Sparplänen</span></p>` : ''}</div>` : ''}
   ${goals.length ? `<div class="card"><div class="card-h"><h3>Sparziele</h3><button class="link" data-tab="goals">Alle</button></div>${goals.map(goalMini).join('')}</div>` : ''}`;
+}
+
+function standingCard(ym) {
+  const kinds = [['in', 'Einnahmen'], ['out', 'Ausgaben'], ['invest', 'Investiert']];
+  const sum = { in: [0, 0], out: [0, 0], invest: [0, 0] };
+  for (const t of D.tx) if (ymOf(t.date) === ym && sum[t.kind]) sum[t.kind][t.fixed ? 0 : 1] += t.amount;
+  const active = D.fixed.filter(f => f.active).length;
+  const any = kinds.some(([k]) => sum[k][0] || sum[k][1]);
+  const head = `<div class="card-h"><h3>Daueraufträge & einmalig</h3><button class="link" data-act="go" data-sec="fixed">${active ? `${active} Daueraufträge` : 'Verwalten'}</button></div>`;
+  if (!any) return `<div class="card">${head}<p class="sub">Noch keine Buchungen in diesem Monat. Tipp: Beim Eintragen über <b>+</b> „Dauerauftrag“ wählen – Miete, Gehalt oder Sparplan werden dann automatisch jeden Monat gebucht.</p></div>`;
+  return `<div class="card">${head}
+    <table class="tbl split"><tr><th></th><th>🔁 Daueraufträge</th><th>Einmalig</th></tr>
+    ${kinds.filter(([k]) => sum[k][0] || sum[k][1]).map(([k, l]) => `<tr><td>${l}</td><td class="num">${money(sum[k][0])}</td><td class="num">${money(sum[k][1])}</td></tr>`).join('')}
+    </table>
+    ${active ? '' : `<p class="sub" style="margin-top:8px">Tipp: Beim Eintragen über <b>+</b> „Dauerauftrag“ wählen, dann wird automatisch jeden Monat gebucht.</p>`}</div>`;
 }
 
 function investCard(untilISO) {
@@ -548,7 +567,8 @@ function goalMini(g) {
 function viewTx() {
   const m = UI.month, q = UI.txSearch.trim().toLowerCase();
   let list = D.tx.filter(t => ymOf(t.date) === m);
-  if (UI.txFilter === 'invest') list = list.filter(t => t.kind === 'invest' || t.kind === 'value');
+  if (UI.txFilter === 'fixed') list = list.filter(t => t.fixed);
+  else if (UI.txFilter === 'invest') list = list.filter(t => t.kind === 'invest' || t.kind === 'value');
   else if (UI.txFilter !== 'all') list = list.filter(t => t.kind === UI.txFilter);
   if (q) list = list.filter(t => {
     const c = catById(t.cat);
@@ -566,7 +586,7 @@ function viewTx() {
   return monthNav() + `
     <div class="tiles"><div class="tile"><p class="sub">Einnahmen</p><b class="num pos">${money0(s.inc)}</b></div><div class="tile"><p class="sub">Ausgaben</p><b class="num">${money0(s.out)}</b></div><div class="tile"><p class="sub">Investiert</p><b class="num">${money0(s.inv)}</b></div></div>
     <input class="search" id="txSearch" type="search" placeholder="Suchen …" value="${esc(UI.txSearch)}">
-    <div class="chips">${chip('all', 'Alle')}${chip('out', 'Ausgaben')}${chip('in', 'Einnahmen')}${chip('invest', 'Investiert')}${chip('transfer', 'Umbuchungen')}</div>
+    <div class="chips">${chip('all', 'Alle')}${chip('out', 'Ausgaben')}${chip('in', 'Einnahmen')}${chip('invest', 'Investiert')}${chip('transfer', 'Umbuchungen')}${chip('fixed', '🔁 Daueraufträge')}</div>
     ${html || `<p class="empty">Keine Buchungen gefunden.</p>`}`;
 }
 
@@ -609,12 +629,13 @@ function viewMore() {
   const fixedInv = D.fixed.filter(f => f.active && f.kind === 'invest').reduce((x, f) => x + fixedMonthly(f), 0);
   const item = (act, icon, title, sub = '', extra = '') => `<button class="row" data-act="${act}" ${extra}><span class="ico">${icon}</span><span class="mid"><b>${title}</b>${sub ? `<small>${sub}</small>` : ''}</span><span class="chev">›</span></button>`;
   return `
-  <div class="card" id="sec-fixed"><div class="card-h"><h3>Fixkosten & Daueraufträge</h3><button class="link" data-act="newFixed">+ Neu</button></div>
-    <p class="sub" style="margin-bottom:6px">Werden am Fälligkeitstag automatisch gebucht. Pro Monat: −${money(fixedOut)}${fixedIn ? ` / +${money(fixedIn)}` : ''}${fixedInv ? ` / Sparpläne ${money(fixedInv)}` : ''}</p>
+  <div class="card" id="sec-fixed"><div class="card-h"><h3>🔁 Daueraufträge</h3><button class="link" data-act="newFixed">+ Neu</button></div>
+    <p class="sub" style="margin-bottom:6px">Werden am Fälligkeitstag automatisch gebucht. Neue legst du auch direkt über <b>+</b> an. Pro Monat: −${money(fixedOut)}${fixedIn ? ` / +${money(fixedIn)}` : ''}${fixedInv ? ` / Sparpläne ${money(fixedInv)}` : ''}</p>
     <div class="list">${D.fixed.length ? D.fixed.map(f => {
       const c = catById(f.cat);
-      const inv = f.kind === 'invest';
-      return `<button class="row" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(inv ? '💹' : c ? c.icon : '🔁')}</span><span class="mid"><b>${esc(f.name)}</b><small>${inv ? 'Sparplan · ' : ''}${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : inv ? '' : '−'}${money(f.amount)}</span></button>`;
+      const inv = f.kind === 'invest', tr = f.kind === 'transfer';
+      const icon = inv ? '💹' : tr ? '🔁' : c ? c.icon : '🔁';
+      return `<button class="row" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(icon)}</span><span class="mid"><b>${esc(f.name)}</b><small>${inv ? 'Sparplan · ' : tr ? 'Umbuchung · ' : ''}${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : inv || tr ? '' : '−'}${money(f.amount)}</span></button>`;
     }).join('') : `<p class="empty">z. B. Miete, Handy, Netflix, Gehalt, ETF-Sparplan</p>`}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
@@ -734,6 +755,7 @@ function txForm(t, preset) {
   const mainAcc = D.accounts.find(a => !isInvestAcc(a)) || D.accounts[0];
   const invAccs = D.accounts.filter(isInvestAcc);
   t = t || { kind: 'out', date: UI.month === ymOf(todayISO()) ? todayISO() : `${UI.month}-01`, acc: mainAcc?.id, cat: catOptions('out')[0]?.[0], ...preset };
+  const linked = t.fixed ? D.fixed.find(f => f.id === t.fixed) : null;
   form(isNew ? 'Neue Buchung' : 'Buchung bearbeiten', [
     { name: 'kind', type: 'seg', value: t.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['invest', 'Investieren'], ['transfer', 'Umbuchung']], onChange: (k, f) => { if (k === 'in' || k === 'out') setCatSelect(f, k); } },
     { name: 'amount', label: 'Betrag in €', type: 'money', value: t.amount, big: true },
@@ -745,6 +767,10 @@ function txForm(t, preset) {
     { name: 'invTo', label: 'In Depot / Sparkonto', type: 'select', value: t.kind === 'invest' ? t.toAcc : invAccs[0]?.id, options: accOptions(isInvestAcc), show: v => v.kind === 'invest' && invAccs.length > 0 },
     { name: 'invHint', type: 'note', html: 'Du hast noch kein Depot oder Sparkonto. Lege eins an unter <b>Mehr → Konten → + Konto</b> (Kontoart „Depot“).', show: v => v.kind === 'invest' && !invAccs.length },
     { name: 'date', label: 'Datum', type: 'date', value: t.date },
+    ...(linked ? [{ name: 'linkInfo', type: 'note', html: `🔁 Gehört zum Dauerauftrag <b>„${esc(linked.name)}“</b>. Änderungen hier gelten nur für diese eine Buchung – Betrag oder Rhythmus für die Zukunft änderst du über „Dauerauftrag bearbeiten“.` }]
+      : [{ name: 'repeat', type: 'seg', value: 'once', options: [['once', 'Einmalig'], ['fixed', '🔁 Dauerauftrag']] },
+         { name: 'every', label: 'Rhythmus', type: 'select', value: 1, options: Object.entries(INTERVALS), show: v => v.repeat === 'fixed' },
+         { name: 'repInfo', type: 'note', html: 'Wird ab dem gewählten Datum automatisch an diesem Tag gebucht – liegt das Datum in der Vergangenheit, werden die verpassten Monate nachgebucht. Ändern oder beenden kannst du ihn unter <b>Mehr → Daueraufträge</b>.', show: v => v.repeat === 'fixed' }]),
   ], v => {
     need(v.amount > 0, 'Bitte einen Betrag größer als 0 eingeben.');
     need(/^\d{4}-\d{2}-\d{2}$/.test(v.date), 'Bitte ein Datum wählen.');
@@ -757,11 +783,23 @@ function txForm(t, preset) {
       need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
       Object.assign(rec, { acc: v.from, toAcc: v.invTo });
     } else Object.assign(rec, { acc: v.acc, cat: v.cat });
+    let made = null;
+    if (!linked && v.repeat === 'fixed') {
+      const name = v.note || (rec.kind === 'invest' ? 'Sparplan' : rec.kind === 'transfer' ? 'Umbuchung' : catById(rec.cat)?.name) || 'Dauerauftrag';
+      made = { id: uid(), name, amount: rec.amount, kind: rec.kind, every: +v.every || 1, day: +rec.date.slice(8, 10), cat: rec.cat, acc: rec.acc, toAcc: rec.toAcc, active: true, start: ymOf(rec.date), last: ymOf(rec.date) };
+      D.fixed.push(made);
+      rec.fixed = made.id;
+      if (!rec.note) rec.note = name;
+    }
     if (isNew) D.tx.push(rec); else D.tx[D.tx.findIndex(x => x.id === t.id)] = rec;
     UI.month = ymOf(rec.date);
+    const caught = made && bookRecurring();
     persist(); render();
-    toast(isNew ? 'Gebucht ✓' : 'Gespeichert ✓');
-  }, isNew ? {} : { onDelete: () => { if (!confirm('Buchung löschen?')) return false; D.tx = D.tx.filter(x => x.id !== t.id); persist(); render(); } });
+    toast(made ? `🔁 Dauerauftrag angelegt ✓${caught ? ' – verpasste Monate nachgebucht' : ''}` : isNew ? 'Gebucht ✓' : 'Gespeichert ✓');
+  }, {
+    extra: linked ? { label: '🔁 Dauerauftrag bearbeiten', onClick: () => fixedForm(linked) } : undefined,
+    ...(isNew ? {} : { onDelete: () => { if (!confirm(linked ? 'Nur diese eine Buchung löschen? (Der Dauerauftrag läuft weiter.)' : 'Buchung löschen?')) return false; D.tx = D.tx.filter(x => x.id !== t.id); persist(); render(); } }),
+  });
 }
 
 function accForm(a, presetType) {
@@ -865,16 +903,17 @@ function fixedForm(fx) {
   const cur = ymOf(todayISO());
   const invAccs = D.accounts.filter(isInvestAcc);
   fx = fx || { kind: 'out', every: 1, day: 1, active: true, acc: (D.accounts.find(a => !isInvestAcc(a)) || D.accounts[0])?.id, cat: catOptions('out')[0]?.[0], start: cur };
-  form(isNew ? 'Neue Fixkosten / Sparplan' : (fx.kind === 'invest' ? 'Sparplan bearbeiten' : 'Fixkosten bearbeiten'), [
-    { name: 'kind', type: 'seg', value: fx.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['invest', 'Sparplan']], onChange: (k, f) => { if (k !== 'invest') setCatSelect(f, k); } },
+  form(isNew ? 'Neuer Dauerauftrag' : 'Dauerauftrag bearbeiten', [
+    { name: 'kind', type: 'seg', value: fx.kind, options: [['out', 'Ausgabe'], ['in', 'Einnahme'], ['invest', 'Sparplan'], ['transfer', 'Umbuchung']], onChange: (k, f) => { if (k === 'in' || k === 'out') setCatSelect(f, k); } },
     { name: 'name', label: 'Bezeichnung', value: fx.name, placeholder: 'z. B. Miete, Netflix, Gehalt, MSCI World', max: 60 },
     { name: 'amount', label: 'Betrag in €', type: 'money', value: fx.amount },
     { name: 'every', label: 'Rhythmus', type: 'select', value: fx.every, options: Object.entries(INTERVALS) },
     { name: 'day', label: 'Am Tag des Monats', type: 'select', value: fx.day, options: Array.from({ length: 31 }, (_, i) => [i + 1, `${i + 1}.`]) },
     { name: 'start', label: 'Erste Buchung im Monat', type: 'select', value: fx.start, options: Array.from({ length: 25 }, (_, i) => addMonths(cur, i - 12)).map(m => [m, monthLabel(m)]) },
-    { name: 'cat', label: 'Kategorie', type: 'select', value: fx.cat, options: catOptions(fx.kind === 'in' ? 'in' : 'out'), show: v => v.kind !== 'invest' },
-    { name: 'acc', label: 'Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind !== 'invest' },
-    { name: 'from', label: 'Von Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'invest' },
+    { name: 'cat', label: 'Kategorie', type: 'select', value: fx.cat, options: catOptions(fx.kind === 'in' ? 'in' : 'out'), show: v => v.kind === 'in' || v.kind === 'out' },
+    { name: 'acc', label: 'Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'in' || v.kind === 'out' },
+    { name: 'from', label: 'Von Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'invest' || v.kind === 'transfer' },
+    { name: 'toAcc', label: 'Auf Konto', type: 'select', value: fx.toAcc || D.accounts.find(a => a.id !== fx.acc)?.id, options: accOptions(), show: v => v.kind === 'transfer' },
     { name: 'invTo', label: 'In Depot / Sparkonto', type: 'select', value: fx.toAcc || invAccs[0]?.id, options: accOptions(isInvestAcc), show: v => v.kind === 'invest' && invAccs.length > 0 },
     { name: 'invHint', type: 'note', html: 'Für einen Sparplan brauchst du ein Depot oder Sparkonto: <b>Mehr → Konten → + Konto</b>.', show: v => v.kind === 'invest' && !invAccs.length },
     { name: 'active', label: 'Aktiv (automatisch buchen)', type: 'check', value: fx.active },
@@ -886,20 +925,24 @@ function fixedForm(fx) {
       need(invAccs.length, 'Lege zuerst ein Depot oder Sparkonto an (Mehr → Konten).');
       need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
       rec = { ...rec, cat: undefined, acc: v.from, toAcc: v.invTo };
+    } else if (v.kind === 'transfer') {
+      need(D.accounts.length > 1, 'Für eine Umbuchung brauchst du mindestens zwei Konten.');
+      need(v.from !== v.toAcc, 'Bitte zwei verschiedene Konten wählen.');
+      rec = { ...rec, cat: undefined, acc: v.from, toAcc: v.toAcc };
     }
     if (isNew) D.fixed.push({ id: uid(), ...rec, start: v.start, last: null });
     else {
-      if (v.start !== fx.start) { fx.start = v.start; fx.last = null; }
+      if (v.start !== fx.start) { fx.start = v.start; fx.last = lastBookedMonth(fx.id, v.start); }
       Object.assign(fx, rec);
     }
     const booked = bookRecurring();
     persist(); render();
     if (booked) toast('Fällige Beträge wurden gebucht ✓');
   }, isNew ? {} : {
+    deleteLabel: 'Dauerauftrag beenden',
     onDelete: () => {
-      if (!confirm(`„${fx.name}“ löschen? Bereits gebuchte Beträge bleiben erhalten.`)) return false;
+      if (!confirm(`Dauerauftrag „${fx.name}“ beenden? Bereits gebuchte Beträge bleiben erhalten.`)) return false;
       D.fixed = D.fixed.filter(x => x.id !== fx.id);
-      D.tx.forEach(t => { if (t.fixed === fx.id) delete t.fixed; });
       persist(); render();
     },
   });
