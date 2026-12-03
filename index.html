@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Finanzen">
+<meta name="theme-color" content="#0f1115">
+<meta name="referrer" content="no-referrer">
+<title>Finanzen</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Anmeldung / Registrierung -->
+<section id="auth" class="auth" hidden>
+  <div class="auth-box">
+    <div class="auth-logo" aria-hidden="true">€</div>
+    <h1>Finanzen</h1>
+
+    <form id="loginForm" autocomplete="on" novalidate>
+      <p class="auth-sub">Melde dich an</p>
+      <label class="fld"><span>Benutzername</span>
+        <input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      </label>
+      <label class="fld"><span>Passwort</span>
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <p class="auth-err" role="alert"></p>
+      <button class="btn primary big" type="submit">Öffnen</button>
+      <button class="link" type="button" data-auth="register">Noch kein Konto? Jetzt anlegen</button>
+    </form>
+
+    <form id="registerForm" autocomplete="on" novalidate hidden>
+      <p class="auth-sub">Lege dein Konto an</p>
+      <label class="fld"><span>Benutzername</span>
+        <input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      </label>
+      <label class="fld"><span>Dein Vorname (für die Begrüßung)</span>
+        <input name="name" autocomplete="given-name">
+      </label>
+      <label class="fld"><span>Passwort (mind. 8 Zeichen)</span>
+        <input name="password" type="password" autocomplete="new-password" required>
+      </label>
+      <label class="fld"><span>Passwort wiederholen</span>
+        <input name="password2" type="password" autocomplete="new-password" required>
+      </label>
+      <label class="fld"><span>Aktueller Kontostand Girokonto (optional)</span>
+        <input name="start" inputmode="decimal" placeholder="z. B. 1.250,00">
+      </label>
+      <p class="auth-err" role="alert"></p>
+      <button class="btn primary big" type="submit">Konto anlegen</button>
+      <button class="link" type="button" data-auth="login">Ich habe schon ein Konto</button>
+    </form>
+
+    <p class="auth-note">Deine Daten sind mit deinem Passwort verschlüsselt. Es gibt kein Zurücksetzen – ohne das Passwort kommt niemand an die Daten, auch der Betreiber nicht. Jede Person sieht nur ihre eigenen Daten.</p>
+    <p class="auth-mode" id="authMode"></p>
+  </div>
+</section>
+
+<!-- App -->
+<section id="app" hidden>
+  <header class="top">
+    <div>
+      <p class="hello" id="hello"></p>
+      <h1 id="title">Übersicht</h1>
+    </div>
+    <div class="top-r">
+      <span class="sync" id="sync" title=""></span>
+      <button class="icon-btn" data-act="lock" aria-label="Sperren">🔒</button>
+    </div>
+  </header>
+  <main id="view"></main>
+  <button class="fab" data-act="newTx" aria-label="Neue Buchung">+</button>
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview"><span>📊</span>Übersicht</button>
+    <button data-tab="tx"><span>📋</span>Buchungen</button>
+    <button data-tab="budget"><span>🎯</span>Budget</button>
+    <button data-tab="goals"><span>🏁</span>Ziele</button>
+    <button data-tab="more"><span>⚙️</span>Mehr</button>
+  </nav>
+</section>
+
+<div id="sheetWrap" class="sheet-wrap" hidden>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <div class="sheet-head"><h2 id="sheetTitle"></h2><button class="icon-btn" data-act="closeSheet" aria-label="Schließen">✕</button></div>
+    <div id="sheetBody"></div>
+  </div>
+</div>
+<div id="tip" class="tip" hidden></div>
+<div id="toast" class="toast" hidden></div>
+<div id="busy" class="busy" hidden><div class="spinner"></div></div>
+
+<script src="app.js"></script>
+</body>
+</html>
