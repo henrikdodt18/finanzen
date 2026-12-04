@@ -391,16 +391,25 @@ const isInvestAcc = a => ['spar', 'depot'].includes(accType(a));
 const catById = id => D.categories.find(c => c.id === id);
 const accById = id => D.accounts.find(a => a.id === id);
 
-function accountBalance(acc, untilISO) {
+// Wirkung einer Buchung auf ein Konto (+/−)
+function txDelta(t, accId) {
+  if (t.kind === 'in') return t.acc === accId ? t.amount : 0;
+  if (t.kind === 'out') return t.acc === accId ? -t.amount : 0;
+  if (t.kind === 'value') return t.acc === accId ? t.amount : 0;
+  return (t.toAcc === accId ? t.amount : 0) - (t.acc === accId ? t.amount : 0);
+}
+// Kontostand bis einschließlich untilISO – Standard: heute. Spätere Buchungen gelten als „vorgemerkt“.
+function accountBalance(acc, untilISO = todayISO()) {
   let b = acc.start || 0;
-  for (const t of D.tx) {
-    if (untilISO && t.date > untilISO) continue;
-    if (t.kind === 'in' && t.acc === acc.id) b += t.amount;
-    else if (t.kind === 'out' && t.acc === acc.id) b -= t.amount;
-    else if (t.kind === 'transfer' || t.kind === 'invest') { if (t.acc === acc.id) b -= t.amount; if (t.toAcc === acc.id) b += t.amount; }
-    else if (t.kind === 'value' && t.acc === acc.id) b += t.amount;
-  }
-  return b;
+  for (const t of D.tx) if (t.date <= untilISO) b += txDelta(t, acc.id);
+  return Math.round(b * 100) / 100;
+}
+const pendingTx = acc => D.tx.filter(t => t.date > todayISO() && txDelta(t, acc.id)).sort((a, b) => a.date.localeCompare(b.date));
+function pendingNote(acc) {
+  const p = pendingTx(acc);
+  if (!p.length) return '';
+  const sum = p.reduce((x, t) => x + txDelta(t, acc.id), 0);
+  return `vorgemerkt ${signed(sum)} (${p.length}×, ab ${shortDate(p[0].date)})`;
 }
 const netWorth = untilISO => D.accounts.reduce((s, a) => s + accountBalance(a, untilISO), 0);
 function monthSums(ym) {
@@ -587,8 +596,8 @@ function txRow(t) {
     return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">💹</span><span class="mid"><b>${esc(t.note || 'Investiert')}</b><small>${esc(`Investiert · ${a ? a.name : '?'} → ${to ? to.name : '?'}${t.fixed ? ' · 🔁 Dauerauftrag' : ''}`)}</small></span><span class="amt num">${money(t.amount)}</span></button>`;
   }
   if (t.kind === 'value') {
-    const up = t.amount >= 0;
-    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">${up ? '📈' : '📉'}</span><span class="mid"><b>${up ? 'Kursgewinn' : 'Kursverlust'}</b><small>${esc(`Wertänderung · ${a ? a.name : '?'}`)}</small></span><span class="amt num ${up ? 'pos' : ''}">${signed(t.amount)}</span></button>`;
+    const up = t.amount >= 0, dep = accType(a) === 'depot';
+    return `<button class="row" data-act="editTx" data-id="${t.id}"><span class="ico">${dep ? (up ? '📈' : '📉') : '🛠️'}</span><span class="mid"><b>${dep ? (up ? 'Kursgewinn' : 'Kursverlust') : 'Kontostand-Korrektur'}</b><small>${esc(`${dep ? 'Wertänderung' : 'Abgleich mit der Bank'} · ${a ? a.name : '?'}`)}</small></span><span class="amt num ${up ? 'pos' : ''}">${signed(t.amount)}</span></button>`;
   }
   const icon = t.kind === 'transfer' ? '🔁' : c ? c.icon : '❔';
   const title = t.note || (t.kind === 'transfer' ? 'Umbuchung' : c ? c.name : 'Ohne Kategorie');
@@ -631,7 +640,7 @@ function viewOverview() {
   ${investCard(endOf(m))}
   <div class="card"><div class="card-h"><h3>Vermögensverlauf</h3><span class="sub">12 Monate</span></div>${netWorthChart(m)}</div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
-    <div class="list">${D.accounts.map(a => { const b = accountBalance(a, endOf(m)); return `<button class="row" data-act="editAcc" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b></span><span class="amt num ${b < 0 ? 'over' : ''}">${money(b)}</span></button>`; }).join('')}</div>
+    <div class="list">${D.accounts.map(a => { const b = accountBalance(a, endOf(m)); const pn = m === ymOf(todayISO()) ? pendingNote(a) : ''; return `<button class="row" data-act="accDetail" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b>${pn ? `<small>${pn}</small>` : ''}</span><span class="amt num ${b < 0 ? 'over' : ''}">${money(b)}</span></button>`; }).join('')}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Letzte Buchungen</h3><button class="link" data-tab="tx">Alle</button></div>
     ${recent.length ? `<div class="list">${recent.map(txRow).join('')}</div>` : `<p class="empty">Noch keine Buchungen in diesem Monat.<br>Tippe auf <b>+</b>, um loszulegen.</p>`}
@@ -665,7 +674,7 @@ function investCard(untilISO) {
     const gain = D.tx.filter(t => t.kind === 'value' && t.acc === a.id && t.date <= untilISO).reduce((x, t) => x + t.amount, 0);
     total += val; gainAll += gain;
     const isDepot = accType(a) === 'depot';
-    return `<button class="row" data-act="${isDepot ? 'updateValue' : 'editAcc'}" data-id="${a.id}"><span class="ico">${esc(a.icon || ACC_TYPES[accType(a)][1])}</span><span class="mid"><b>${esc(a.name)}</b><small>${isDepot ? (gain ? `${gain > 0 ? 'Gewinn' : 'Verlust'} ${signed(gain)} · ` : '') + 'Tippen = Wert aktualisieren' : ACC_TYPES[accType(a)][0]}</small></span><span class="amt num">${money(val)}</span></button>`;
+    return `<button class="row" data-act="accDetail" data-id="${a.id}"><span class="ico">${esc(a.icon || ACC_TYPES[accType(a)][1])}</span><span class="mid"><b>${esc(a.name)}</b><small>${isDepot ? (gain ? `${gain > 0 ? 'Gewinn' : 'Verlust'} ${signed(gain)} · ` : '') + 'Tippen = Details & Wert aktualisieren' : ACC_TYPES[accType(a)][0]}</small></span><span class="amt num">${money(val)}</span></button>`;
   }).join('');
   const paid = total - gainAll;
   return `<div class="card"><div class="card-h"><h3>Investments</h3><span class="sub num">${money(total)}</span></div>
@@ -691,7 +700,7 @@ function catDetail(id, ym) {
       <p class="sub num">Vormonat ${money(prev)}${prev || total ? ` (${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${money(Math.abs(diff))})` : ''} · Ø letzte 3 Monate ${money(avg)}</p>
       ${b ? `<div class="bar-big"><div style="width:${Math.min(100, total / b * 100).toFixed(1)}%"></div></div><p class="sub">${total > b ? `<span class="over">⚠︎ ${money(total - b)} über Budget</span> (${money(b)})` : `noch ${money(b - total)} von ${money(b)} Budget`}</p>` : ''}
     </div>
-    ${list.length ? `<div class="card list" style="padding:4px 12px">${list.map(t => txRow(t).replace('<button class="row"', `<button class="row" data-from-cat="${id}|${ym}"`)).join('')}</div>` : `<p class="empty">Keine Buchungen in diesem Monat.</p>`}
+    ${list.length ? `<div class="card list" style="padding:4px 12px">${list.map(t => txRow(t).replace('<button class="row"', `<button class="row" data-from="cat|${id}|${ym}"`)).join('')}</div>` : `<p class="empty">Keine Buchungen in diesem Monat.</p>`}
     <div class="form-actions">
       <button class="btn" data-act="catInTx" data-id="${id}" data-ym="${ym}">📋 In „Buchungen“ öffnen</button>
       ${out ? `<button class="btn" data-act="editBudget" data-id="${id}">🎯 Budget ${b ? 'ändern' : 'festlegen'}</button>` : ''}
@@ -785,7 +794,7 @@ function viewMore() {
     }).join('') : `<p class="empty">z. B. Miete, Handy, Netflix, Gehalt, ETF-Sparplan</p>`}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
-    <div class="list">${D.accounts.map(a => `<button class="row" data-act="editAcc" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b><small>${ACC_TYPES[accType(a)][0]}</small></span><span class="amt num">${money(accountBalance(a))}</span></button>`).join('')}</div>
+    <div class="list">${D.accounts.map(a => { const pn = pendingNote(a); return `<button class="row" data-act="accDetail" data-id="${a.id}"><span class="ico">${esc(a.icon || '🏦')}</span><span class="mid"><b>${esc(a.name)}</b><small>${ACC_TYPES[accType(a)][0]}${pn ? ' · ' + pn : ''}</small></span><span class="amt num">${money(accountBalance(a))}</span></button>`; }).join('')}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Kategorien</h3><button class="link" data-act="newCat">+ Kategorie</button></div>
     <div class="list">${D.categories.map(c => `<button class="row" data-act="editCat" data-id="${c.id}"><span class="ico">${esc(c.icon)}</span><span class="mid"><b>${esc(c.name)}</b><small>${c.kind === 'in' ? 'Einnahme' : 'Ausgabe'}${c.budget ? ' · Budget ' + money(c.budget) : ''}</small></span></button>`).join('')}</div>
@@ -828,7 +837,11 @@ function openSheet(title, html) {
   $('#tip').hidden = true;
 }
 // Nach dem Bearbeiten aus der Kategorie-Ansicht dorthin zurückkehren
-function goBack() { if (UI.back && D) { const [c, y] = UI.back; UI.back = null; catDetail(c, y); } }
+function goBack() {
+  if (!UI.back || !D) return;
+  const [kind, id, ym] = UI.back; UI.back = null;
+  if (kind === 'acc') accDetail(id, ym); else catDetail(id, ym);
+}
 function closeSheet() { $('#sheetWrap').hidden = true; $('#sheetBody').innerHTML = ''; }
 $('#sheetWrap').addEventListener('click', e => { if (e.target.id === 'sheetWrap') { closeSheet(); goBack(); } });
 
@@ -999,26 +1012,60 @@ function accForm(a, presetType) {
 
 // Aktuellen Depotwert eintragen → Differenz wird als Kursgewinn/-verlust gebucht
 function valueForm(a) {
+  const dep = accType(a) === 'depot';
   const cur = accountBalance(a);
-  form(`Depotwert: ${a.name}`, [
-    { name: 'info', type: 'note', html: `Bisher in der App: <b>${money(cur)}</b>. Trag den Wert ein, den dir deine Bank oder App gerade anzeigt.` },
-    { name: 'val', label: 'Aktueller Depotwert in €', type: 'money', big: true },
+  const pn = pendingNote(a);
+  form(dep ? `Depotwert: ${a.name}` : `Kontostand abgleichen: ${a.name}`, [
+    { name: 'info', type: 'note', html: `Stand heute in der App: <b>${money(cur)}</b>${pn ? ` (${pn} – zählen erst ab ihrem Datum)` : ''}. Trag ein, was dir ${dep ? 'deine Broker-App' : 'deine Bank'} gerade anzeigt.` + (dep ? '' : ' Die Differenz wird als „Kontostand-Korrektur“ gebucht – sie zählt nicht als Einnahme oder Ausgabe.') },
+    ...(pn && !dep ? [{ name: 'warn', type: 'note', html: '⚠︎ <b>Achtung:</b> Hat die Bank eine vorgemerkte Buchung schon abgebucht (z. B. Lastschrift für einen Sparplan), dann gleiche hier <b>nicht</b> ab, sondern tippe die Buchung in der Kontoansicht an und setze ihr Datum auf den Tag der Abbuchung. Sonst wird der Betrag doppelt abgezogen.' }] : []),
+    { name: 'val', label: dep ? 'Aktueller Depotwert in €' : 'Kontostand laut Bank in €', type: 'money', big: true, signed: !dep },
     { name: 'date', label: 'Stand vom', type: 'date', value: todayISO() },
   ], v => {
-    need(!Number.isNaN(v.val) && v.val >= 0, 'Bitte den aktuellen Depotwert eingeben.');
+    need(!Number.isNaN(v.val) && (!dep || v.val >= 0), dep ? 'Bitte den aktuellen Depotwert eingeben.' : 'Bitte den Kontostand eingeben.');
     need(/^\d{4}-\d{2}-\d{2}$/.test(v.date), 'Bitte ein Datum wählen.');
     const diff = Math.round((v.val - accountBalance(a, v.date)) * 100) / 100;
-    if (!diff) { toast('Der Wert ist unverändert.'); return; }
+    if (!diff) { toast(dep ? 'Der Wert ist unverändert.' : 'Stimmt bereits überein ✓'); return; }
     D.tx.push({ id: uid(), date: v.date, amount: diff, kind: 'value', acc: a.id });
     persist(); render();
-    toast(diff > 0 ? `📈 Kursgewinn ${signed(diff)} gebucht` : `📉 Kursverlust ${signed(diff)} gebucht`);
-  }, { saveLabel: 'Wert übernehmen' });
+    toast(dep ? (diff > 0 ? `📈 Kursgewinn ${signed(diff)} gebucht` : `📉 Kursverlust ${signed(diff)} gebucht`) : `🛠️ Korrektur ${signed(diff)} gebucht`);
+  }, { saveLabel: dep ? 'Wert übernehmen' : 'Abgleichen' });
+}
+
+// Kontoansicht: Buchungen eines Monats mit Kontostand nach jeder Buchung
+function accDetail(id, ym) {
+  const a = accById(id); if (!a) return;
+  ym = ym || ymOf(todayISO());
+  const today = todayISO(), dep = accType(a) === 'depot';
+  const prevEnd = `${addMonths(ym, -1)}-${pad(daysIn(addMonths(ym, -1)))}`;
+  let bal = accountBalance(a, prevEnd);
+  const startBal = bal;
+  const rows = D.tx.filter(t => ymOf(t.date) === ym && txDelta(t, id)).sort((x, y) => x.date.localeCompare(y.date) || x.id.localeCompare(y.id))
+    .map(t => { bal = Math.round((bal + txDelta(t, id)) * 100) / 100; return { t, bal }; }).reverse();
+  const pend = pendingTx(a);
+  const nextOk = monthDiff(addMonths(ym, 1), addMonths(ymOf(today), 12)) >= 0;
+  const row = ({ t, bal: b }) => {
+    const d = txDelta(t, id), future = t.date > today;
+    const html = txRow(t).replace('<button class="row"', `<button class="row${future ? ' dim' : ''}" data-from="acc|${id}|${ym}"`);
+    // Betrag aus Sicht dieses Kontos + Saldo danach
+    return html.replace(/<span class="amt[^"]*">[\s\S]*?<\/span><\/button>$/, `<span class="amt num ${d > 0 ? 'pos' : ''}">${signed(d)}<small class="bal">${future ? 'vorgemerkt ' + shortDate(t.date) : '= ' + money(b)}</small></span></button>`);
+  };
+  openSheet(`${a.icon || '🏦'} ${a.name}`, `
+    <div class="card">
+      <p class="sub">Kontostand heute</p>
+      <p class="num" style="font-size:30px;font-weight:700;margin:2px 0 4px">${money(accountBalance(a))}</p>
+      ${pend.length ? `<p class="sub num">Vorgemerkt: ${pend.map(t => `${shortDate(t.date)} ${signed(txDelta(t, id))}`).join(' · ')} → danach ${money(accountBalance(a, '9999-12-31'))}</p>` : ''}
+      <div class="goal-actions"><button class="btn primary" data-act="updateValue" data-id="${id}">${dep ? '📈 Depotwert aktualisieren' : '🛠️ Mit Bank abgleichen'}</button><button class="btn" data-act="editAcc" data-id="${id}">Konto bearbeiten</button></div>
+    </div>
+    <div class="month" style="margin-top:0"><button data-act="accDetail" data-id="${id}" data-ym="${addMonths(ym, -1)}" aria-label="Vorheriger Monat">‹</button><b>${monthLabel(ym)}</b><button data-act="accDetail" data-id="${id}" data-ym="${addMonths(ym, 1)}" aria-label="Nächster Monat" ${nextOk ? '' : 'disabled'}>›</button></div>
+    ${rows.length ? `<div class="card list" style="padding:4px 12px">${rows.map(row).join('')}</div>` : '<p class="empty">Keine Buchungen in diesem Monat.</p>'}
+    <p class="sub num" style="text-align:center;margin:4px 0 10px">Stand Ende ${monthLabel(addMonths(ym, -1))}: ${money(startBal)}</p>`);
 }
 function valueTxForm(t) {
   const a = accById(t.acc);
-  form('Wertänderung bearbeiten', [
-    { name: 'info', type: 'note', html: `Depot: <b>${esc(a ? a.name : '?')}</b>. Gewinn positiv, Verlust mit Minus (z. B. -120,50).` },
-    { name: 'amount', label: 'Gewinn / Verlust in €', type: 'money', signed: true, value: t.amount },
+  const dep = accType(a) === 'depot';
+  form(dep ? 'Wertänderung bearbeiten' : 'Korrektur bearbeiten', [
+    { name: 'info', type: 'note', html: `Konto: <b>${esc(a ? a.name : '?')}</b>. ${dep ? 'Gewinn' : 'Plus'} positiv, ${dep ? 'Verlust' : 'Minus'} mit Minuszeichen (z. B. -120,50).` },
+    { name: 'amount', label: dep ? 'Gewinn / Verlust in €' : 'Korrektur in € (+/−)', type: 'money', signed: true, value: t.amount },
     { name: 'date', label: 'Datum', type: 'date', value: t.date },
   ], v => {
     need(!Number.isNaN(v.amount) && v.amount !== 0, 'Bitte einen Betrag eingeben.');
@@ -1247,14 +1294,15 @@ document.addEventListener('click', e => {
     case 'lock': lock(); break;
     case 'month': UI.month = addMonths(UI.month, +el.dataset.d); render(); break;
     case 'newTx': txForm(); break;
-    case 'editTx': UI.back = el.dataset.fromCat ? el.dataset.fromCat.split('|') : null; txForm(D.tx.find(t => t.id === id)); break;
+    case 'editTx': UI.back = el.dataset.from ? el.dataset.from.split('|') : null; txForm(D.tx.find(t => t.id === id)); break;
+    case 'accDetail': accDetail(id, el.dataset.ym); break;
     case 'txFilter': UI.txFilter = el.dataset.k; render(); break;
     case 'catDetail': catDetail(id, el.dataset.ym || UI.month); break;
     case 'catInTx': closeSheet(); UI.tab = 'tx'; UI.txCat = id; UI.month = el.dataset.ym || UI.month; UI.txFilter = 'all'; UI.txSearch = ''; render(); window.scrollTo(0, 0); break;
     case 'clearFilter': UI.txCat = ''; UI.txFilter = 'all'; UI.txSearch = ''; render(); break;
     case 'newAcc': accForm(null, el.dataset.type); break;
-    case 'updateValue': valueForm(accById(id)); break;
-    case 'editAcc': accForm(accById(id)); break;
+    case 'updateValue': UI.back = ['acc', id, ymOf(todayISO())]; valueForm(accById(id)); break;
+    case 'editAcc': UI.back = ['acc', id, ymOf(todayISO())]; accForm(accById(id)); break;
     case 'newCat': catForm(); break;
     case 'editCat': catForm(catById(id)); break;
     case 'editBudget': budgetForm(catById(id)); break;
