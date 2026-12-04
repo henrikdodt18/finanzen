@@ -175,7 +175,7 @@ async function api(method, path, body, auth) {
 // ---------------------------------------------------------------- Zustand
 let sess = null;   // { id, username, key, auth, salt, iter, version }
 let D = null;      // entschlüsselte Daten der angemeldeten Person
-const UI = { tab: 'overview', month: ymOf(todayISO()), txFilter: 'all', txSearch: '' };
+const UI = { tab: 'overview', month: ymOf(todayISO()), txFilter: 'all', txSearch: '', txCat: '' };
 
 function defaultData(name, start) {
   const out = [
@@ -530,7 +530,7 @@ function netWorthChart(endYm, n = 12) {
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Vermögensverlauf der letzten ${n} Monate">${g}</svg>`;
 }
 
-function catBars(ym, { all = false, clickable = false } = {}) {
+function catBars(ym, { all = false } = {}) {
   const spent = spentByCat(ym);
   let cats = D.categories.filter(c => c.kind === 'out').map(c => ({ c, s: spent.get(c.id) || 0, b: c.budget || 0 }));
   if (!all) cats = cats.filter(x => x.s > 0);
@@ -542,8 +542,8 @@ function catBars(ym, { all = false, clickable = false } = {}) {
     const foot = b > 0
       ? (over ? `<span class="over">⚠︎ ${money(s - b)} über Budget</span> · Budget ${money(b)}` : `noch ${money(b - s)} von ${money(b)}`)
       : '';
-    return `<div class="cat-row" ${clickable ? `data-act="editBudget" data-id="${c.id}" role="button"` : ''}>
-      <div class="cat-top"><span class="name"><span>${esc(c.icon)}</span><span>${esc(c.name)}</span></span><b class="num">${money(s)}</b></div>
+    return `<div class="cat-row tap" data-act="catDetail" data-id="${c.id}" data-ym="${ym}" role="button">
+      <div class="cat-top"><span class="name"><span>${esc(c.icon)}</span><span>${esc(c.name)}</span></span><span><b class="num">${money(s)}</b><span class="chev"> ›</span></span></div>
       <div class="track"><div class="fill" style="width:${(s / max * 100).toFixed(1)}%"></div>${b > 0 ? `<div class="marker" style="left:calc(${(b / max * 100).toFixed(1)}% - 1px)"></div>` : ''}</div>
       ${foot ? `<div class="cat-foot">${foot}</div>` : ''}
     </div>`;
@@ -627,7 +627,7 @@ function viewOverview() {
   </div>
   ${standingCard(m)}
   <div class="card"><div class="card-h"><h3>Cashflow</h3><span class="sub">letzte 6 Monate</span></div>${cashflowChart(m)}</div>
-  <div class="card"><div class="card-h"><h3>Ausgaben nach Kategorie</h3><button class="link" data-tab="budget">Budgets</button></div>${catBars(m)}</div>
+  <div class="card"><div class="card-h"><h3>Ausgaben nach Kategorie</h3><button class="link" data-tab="budget">Budgets</button></div><p class="sub" style="margin:-6px 0 4px">Tippe auf eine Kategorie, um die Buchungen zu sehen.</p>${catBars(m)}</div>
   ${investCard(endOf(m))}
   <div class="card"><div class="card-h"><h3>Vermögensverlauf</h3><span class="sub">12 Monate</span></div>${netWorthChart(m)}</div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
@@ -673,6 +673,31 @@ function investCard(untilISO) {
     <div class="list">${rows}</div></div>`;
 }
 
+// Detailansicht: alle Buchungen einer Kategorie in einem Monat
+function catDetail(id, ym) {
+  const c = catById(id); if (!c) return;
+  const sumOf = m => D.tx.filter(t => t.cat === id && t.kind === c.kind && ymOf(t.date) === m).reduce((x, t) => x + t.amount, 0);
+  const list = D.tx.filter(t => t.cat === id && ymOf(t.date) === ym).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  const total = sumOf(ym), prev = sumOf(addMonths(ym, -1));
+  const avg = [1, 2, 3].reduce((x, i) => x + sumOf(addMonths(ym, -i)), 0) / 3;
+  const diff = total - prev, out = c.kind === 'out';
+  const b = out ? c.budget || 0 : 0;
+  const nextOk = monthDiff(addMonths(ym, 1), addMonths(ymOf(todayISO()), 12)) >= 0;
+  openSheet(`${c.icon} ${c.name}`, `
+    <div class="month" style="margin-top:0"><button data-act="catDetail" data-id="${id}" data-ym="${addMonths(ym, -1)}" aria-label="Vorheriger Monat">‹</button><b>${monthLabel(ym)}</b><button data-act="catDetail" data-id="${id}" data-ym="${addMonths(ym, 1)}" aria-label="Nächster Monat" ${nextOk ? '' : 'disabled'}>›</button></div>
+    <div class="card">
+      <p class="sub">${out ? 'Ausgegeben' : 'Eingenommen'} · ${list.length} ${list.length === 1 ? 'Buchung' : 'Buchungen'}</p>
+      <p class="num" style="font-size:30px;font-weight:700;margin:2px 0 6px">${money(total)}</p>
+      <p class="sub num">Vormonat ${money(prev)}${prev || total ? ` (${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${money(Math.abs(diff))})` : ''} · Ø letzte 3 Monate ${money(avg)}</p>
+      ${b ? `<div class="bar-big"><div style="width:${Math.min(100, total / b * 100).toFixed(1)}%"></div></div><p class="sub">${total > b ? `<span class="over">⚠︎ ${money(total - b)} über Budget</span> (${money(b)})` : `noch ${money(b - total)} von ${money(b)} Budget`}</p>` : ''}
+    </div>
+    ${list.length ? `<div class="card list" style="padding:4px 12px">${list.map(t => txRow(t).replace('<button class="row"', `<button class="row" data-from-cat="${id}|${ym}"`)).join('')}</div>` : `<p class="empty">Keine Buchungen in diesem Monat.</p>`}
+    <div class="form-actions">
+      <button class="btn" data-act="catInTx" data-id="${id}" data-ym="${ym}">📋 In „Buchungen“ öffnen</button>
+      ${out ? `<button class="btn" data-act="editBudget" data-id="${id}">🎯 Budget ${b ? 'ändern' : 'festlegen'}</button>` : ''}
+    </div>`);
+}
+
 function goalMini(g) {
   const p = g.target > 0 ? Math.min(100, g.saved / g.target * 100) : 0;
   return `<div class="goal"><div class="goal-top"><span>${esc(g.icon || '🎯')} ${esc(g.name)}</span><span class="num sub">${money0(g.saved)} / ${money0(g.target)}</span></div><div class="bar-big"><div style="width:${p.toFixed(1)}%"></div></div></div>`;
@@ -684,6 +709,7 @@ function viewTx() {
   if (UI.txFilter === 'fixed') list = list.filter(t => t.fixed);
   else if (UI.txFilter === 'invest') list = list.filter(t => t.kind === 'invest' || t.kind === 'value');
   else if (UI.txFilter !== 'all') list = list.filter(t => t.kind === UI.txFilter);
+  if (UI.txCat) list = list.filter(t => t.cat === UI.txCat);
   if (q) list = list.filter(t => {
     const c = catById(t.cat);
     return (t.note || '').toLowerCase().includes(q) || (c && c.name.toLowerCase().includes(q)) || moneyInput(t.amount).includes(q);
@@ -700,6 +726,12 @@ function viewTx() {
   return monthNav() + `
     <div class="tiles"><div class="tile"><p class="sub">Einnahmen</p><b class="num pos">${money0(s.inc)}</b></div><div class="tile"><p class="sub">Ausgaben</p><b class="num">${money0(s.out)}</b></div><div class="tile"><p class="sub">Investiert</p><b class="num">${money0(s.inv)}</b></div></div>
     <input class="search" id="txSearch" type="search" placeholder="Suchen …" value="${esc(UI.txSearch)}">
+    <select class="search" id="txCat" aria-label="Kategorie">
+      <option value="">Alle Kategorien</option>
+      <optgroup label="Ausgaben">${D.categories.filter(c => c.kind === 'out').map(c => `<option value="${c.id}" ${UI.txCat === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</optgroup>
+      <optgroup label="Einnahmen">${D.categories.filter(c => c.kind === 'in').map(c => `<option value="${c.id}" ${UI.txCat === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</optgroup>
+    </select>
+    ${UI.txCat || q || UI.txFilter !== 'all' ? `<p class="sub num" style="margin:-2px 4px 10px">Gefiltert: ${list.length} ${list.length === 1 ? 'Buchung' : 'Buchungen'} · Summe ${signed(list.reduce((x, t) => x + (t.kind === 'out' ? -t.amount : t.kind === 'in' ? t.amount : 0), 0))} <button class="link" data-act="clearFilter" style="padding:0 0 0 6px;font-size:13px">Filter zurücksetzen</button></p>` : ''}
     <div class="chips">${chip('all', 'Alle')}${chip('out', 'Ausgaben')}${chip('in', 'Einnahmen')}${chip('invest', 'Investiert')}${chip('transfer', 'Umbuchungen')}${chip('fixed', '🔁 Daueraufträge')}</div>
     ${html || `<p class="empty">Keine Buchungen gefunden.</p>`}`;
 }
@@ -718,7 +750,7 @@ function viewBudget() {
       <p class="sub">${totalS > totalB ? `<span class="over">⚠︎ ${money(totalS - totalB)} über Budget</span>` : `Noch ${money(totalB - totalS)} verfügbar${daysLeft ? ` · ca. ${money((totalB - totalS) / daysLeft)} pro Tag` : ''}`}</p>`
       : `<p class="sub">Tippe unten auf eine Kategorie, um ein monatliches Budget festzulegen.</p>`}
     </div>
-    <div class="card"><div class="card-h"><h3>Kategorien</h3><span class="sub">Tippen = Budget ändern</span></div>${catBars(m, { all: true, clickable: true })}</div>`;
+    <div class="card"><div class="card-h"><h3>Kategorien</h3><span class="sub">Tippen = Details & Budget</span></div>${catBars(m, { all: true })}</div>`;
 }
 
 function viewGoals() {
@@ -782,6 +814,8 @@ function render() {
   const views = { overview: viewOverview, tx: viewTx, budget: viewBudget, goals: viewGoals, more: viewMore };
   $('#view').innerHTML = views[UI.tab]();
   $('#tip').hidden = true;
+  const cs = $('#txCat');
+  if (cs) cs.addEventListener('change', () => { UI.txCat = cs.value; render(); });
   const s = $('#txSearch');
   if (s) s.addEventListener('input', () => { UI.txSearch = s.value; const pos = s.selectionStart; render(); const n = $('#txSearch'); n.focus(); n.setSelectionRange(pos, pos); });
 }
@@ -793,8 +827,10 @@ function openSheet(title, html) {
   $('#sheetWrap').hidden = false;
   $('#tip').hidden = true;
 }
+// Nach dem Bearbeiten aus der Kategorie-Ansicht dorthin zurückkehren
+function goBack() { if (UI.back && D) { const [c, y] = UI.back; UI.back = null; catDetail(c, y); } }
 function closeSheet() { $('#sheetWrap').hidden = true; $('#sheetBody').innerHTML = ''; }
-$('#sheetWrap').addEventListener('click', e => { if (e.target.id === 'sheetWrap') closeSheet(); });
+$('#sheetWrap').addEventListener('click', e => { if (e.target.id === 'sheetWrap') { closeSheet(); goBack(); } });
 
 /*
  * form(title, fields, onSave, opts)
@@ -846,13 +882,13 @@ function form(title, fields, onSave, { onDelete, deleteLabel = 'Löschen', saveL
     e.preventDefault();
     try {
       const r = await onSave(values(), f);
-      if (r !== false) closeSheet();
+      if (r !== false) { closeSheet(); goBack(); }
     } catch (err) {
       f.querySelector('.form-err').textContent = err instanceof UserError ? err.message : 'Fehler: ' + err.message;
     }
   });
   if (extra) f.querySelector('[data-extra]').addEventListener('click', extra.onClick);
-  if (onDelete) f.querySelector('[data-del]').addEventListener('click', async () => { if (await onDelete() !== false) closeSheet(); });
+  if (onDelete) f.querySelector('[data-del]').addEventListener('click', async () => { if (await onDelete() !== false) { closeSheet(); goBack(); } });
   const first = f.querySelector('input.amount-in');
   if (first && !first.value) setTimeout(() => first.focus(), 250);
 }
@@ -1207,12 +1243,15 @@ document.addEventListener('click', e => {
   if (!el || !D && !['closeSheet', 'privacy'].includes(el.dataset.act)) return;
   const id = el.dataset.id;
   switch (el.dataset.act) {
-    case 'closeSheet': closeSheet(); break;
+    case 'closeSheet': closeSheet(); goBack(); break;
     case 'lock': lock(); break;
     case 'month': UI.month = addMonths(UI.month, +el.dataset.d); render(); break;
     case 'newTx': txForm(); break;
-    case 'editTx': txForm(D.tx.find(t => t.id === id)); break;
+    case 'editTx': UI.back = el.dataset.fromCat ? el.dataset.fromCat.split('|') : null; txForm(D.tx.find(t => t.id === id)); break;
     case 'txFilter': UI.txFilter = el.dataset.k; render(); break;
+    case 'catDetail': catDetail(id, el.dataset.ym || UI.month); break;
+    case 'catInTx': closeSheet(); UI.tab = 'tx'; UI.txCat = id; UI.month = el.dataset.ym || UI.month; UI.txFilter = 'all'; UI.txSearch = ''; render(); window.scrollTo(0, 0); break;
+    case 'clearFilter': UI.txCat = ''; UI.txFilter = 'all'; UI.txSearch = ''; render(); break;
     case 'newAcc': accForm(null, el.dataset.type); break;
     case 'updateValue': valueForm(accById(id)); break;
     case 'editAcc': accForm(accById(id)); break;
@@ -1271,7 +1310,7 @@ function enterApp() {
   localStorage.setItem('fc:last', sess.username);
   $('#auth').hidden = true;
   $('#app').hidden = false;
-  UI.tab = 'overview'; UI.month = ymOf(todayISO()); UI.txSearch = ''; UI.txFilter = 'all';
+  UI.tab = 'overview'; UI.month = ymOf(todayISO()); UI.txSearch = ''; UI.txFilter = 'all'; UI.txCat = ''; UI.back = null;
   if (bookRecurring()) persist(); else setSync(SERVER ? 'ok' : 'local');
   render();
   window.scrollTo(0, 0);

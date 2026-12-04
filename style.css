@@ -226,3 +226,7 @@ body.hide-amounts [data-act=privacy] { background: var(--accent); }
 /* App-Umschalter: Inhalt verdecken */
 body.shield #app, body.shield .sheet-wrap { visibility: hidden; }
 .row.dim { opacity: .55; }
+.cat-row.tap { cursor: pointer; border-radius: 10px; }
+.cat-row.tap:active { background: var(--surface-2); }
+.cat-row .chev { color: var(--text-2); }
+.sheet .month button { background: var(--surface); }
