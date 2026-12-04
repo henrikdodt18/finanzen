@@ -416,13 +416,25 @@ function spentByCat(ym) {
   for (const t of D.tx) if (t.kind === 'out' && ymOf(t.date) === ym) m.set(t.cat, (m.get(t.cat) || 0) + t.amount);
   return m;
 }
-const INTERVALS = { 1: 'monatlich', 3: 'vierteljährlich', 6: 'halbjährlich', 12: 'jährlich' };
+const INTERVALS = { 1: 'monatlich', 2: 'zweimonatlich', 3: 'vierteljährlich', 6: 'halbjährlich', 12: 'jährlich' };
+const DAY_OPTIONS = Array.from({ length: 31 }, (_, i) => [i + 1, `am ${i + 1}. des Monats`]);
+// Monat der ersten Ausführung: am Ausführungstag im Startmonat, sonst im Folgemonat
+function firstRunYm(startISO, day) {
+  const ym = ymOf(startISO);
+  return `${ym}-${pad(Math.min(day, daysIn(ym)))}` >= startISO ? ym : addMonths(ym, 1);
+}
 const fixedMonthly = f => f.amount / (f.every || 1);
 const fixedStartISO = f => `${f.start}-${pad(Math.min(f.day || 1, daysIn(f.start)))}`;
 const fixedEnded = f => !!f.end && f.end < todayISO();
 const fixedRunning = f => f.active && !fixedEnded(f);
+function nextRunISO(f) {
+  if (!fixedRunning(f)) return null;
+  const m = f.last ? addMonths(f.last, f.every || 1) : f.start;
+  const d = `${m}-${pad(Math.min(f.day || 1, daysIn(m)))}`;
+  return f.end && d > f.end ? null : d;
+}
 function fixedPeriod(f) {
-  const from = shortDate(fixedStartISO(f));
+  const from = shortDate(f.from || fixedStartISO(f));
   if (!f.end) return `ab ${from} · unbegrenzt`;
   return fixedEnded(f) ? `${from} – ${shortDate(f.end)} · beendet` : `${from} – ${shortDate(f.end)}`;
 }
@@ -471,7 +483,7 @@ function niceMax(v) {
 function cashflowChart(endYm, n = 6) {
   const months = Array.from({ length: n }, (_, i) => addMonths(endYm, i - n + 1));
   const sums = months.map(monthSums);
-  const max = niceMax(Math.max(...sums.map(s => Math.max(s.inc, s.out, s.inv)), 1));
+  const max = niceMax(Math.max(...sums.map(s => Math.max(s.inc, s.out, s.inv)), 0));
   const W = 340, H = 170, L = 34, B = 22, T = 6, ph = H - B - T, gw = (W - L) / n, bw = Math.min(13, gw / 4.2);
   let g = '';
   for (let i = 0; i <= 2; i++) {
@@ -737,7 +749,7 @@ function viewMore() {
       const c = catById(f.cat);
       const inv = f.kind === 'invest', tr = f.kind === 'transfer';
       const icon = inv ? '💹' : tr ? '🔁' : c ? c.icon : '🔁';
-      return `<button class="row ${fixedRunning(f) ? '' : 'dim'}" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(icon)}</span><span class="mid"><b>${esc(f.name)}</b><small>${inv ? 'Sparplan · ' : tr ? 'Umbuchung · ' : ''}${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small><small>${fixedPeriod(f)}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : inv || tr ? '' : '−'}${money(f.amount)}</span></button>`;
+      return `<button class="row ${fixedRunning(f) ? '' : 'dim'}" data-act="editFixed" data-id="${f.id}"><span class="ico">${esc(icon)}</span><span class="mid"><b>${esc(f.name)}</b><small>${inv ? 'Sparplan · ' : tr ? 'Umbuchung · ' : ''}${INTERVALS[f.every || 1]} am ${f.day}.${f.active ? '' : ' · pausiert'}</small><small>${fixedPeriod(f)}${nextRunISO(f) ? ` · nächste: ${shortDate(nextRunISO(f))}` : ''}</small></span><span class="amt num ${f.kind === 'in' ? 'pos' : ''}">${f.kind === 'in' ? '+' : inv || tr ? '' : '−'}${money(f.amount)}</span></button>`;
     }).join('') : `<p class="empty">z. B. Miete, Handy, Netflix, Gehalt, ETF-Sparplan</p>`}</div>
   </div>
   <div class="card"><div class="card-h"><h3>Konten</h3><button class="link" data-act="newAcc">+ Konto</button></div>
@@ -870,11 +882,13 @@ function txForm(t, preset) {
     { name: 'invTo', label: 'In Depot / Sparkonto', type: 'select', value: t.kind === 'invest' ? t.toAcc : invAccs[0]?.id, options: accOptions(isInvestAcc), show: v => v.kind === 'invest' && invAccs.length > 0 },
     { name: 'invHint', type: 'note', html: 'Du hast noch kein Depot oder Sparkonto. Lege eins an unter <b>Mehr → Konten → + Konto</b> (Kontoart „Depot“).', show: v => v.kind === 'invest' && !invAccs.length },
     { name: 'date', label: 'Datum', type: 'date', value: t.date },
-    ...(linked ? [{ name: 'linkInfo', type: 'note', html: `🔁 Gehört zum Dauerauftrag <b>„${esc(linked.name)}“</b>. Änderungen hier gelten nur für diese eine Buchung – Betrag oder Rhythmus für die Zukunft änderst du über „Dauerauftrag bearbeiten“.` }]
-      : [{ name: 'repeat', type: 'seg', value: 'once', options: [['once', 'Einmalig'], ['fixed', '🔁 Dauerauftrag']] },
+    ...(linked || !isNew ? (linked ? [{ name: 'linkInfo', type: 'note', html: `🔁 Gehört zum Dauerauftrag <b>„${esc(linked.name)}“</b>. Änderungen hier gelten nur für diese eine Buchung – Betrag oder Rhythmus für die Zukunft änderst du über „Dauerauftrag bearbeiten“.` }] : [])
+      : [{ name: 'repeat', type: 'seg', value: 'once', options: [['once', 'Einmalig'], ['fixed', '🔁 Dauerauftrag']],
+           onChange: (r, f) => { f.querySelector('[data-f=date] > span').textContent = r === 'fixed' ? 'Startdatum (ab wann)' : 'Datum'; } },
          { name: 'every', label: 'Rhythmus', type: 'select', value: 1, options: Object.entries(INTERVALS), show: v => v.repeat === 'fixed' },
+         { name: 'runDay', label: 'Ausführungstag', type: 'select', value: +t.date.slice(8, 10), options: DAY_OPTIONS, show: v => v.repeat === 'fixed' },
          { name: 'end', label: 'Enddatum (optional – leer = unbegrenzt)', type: 'date', value: '', show: v => v.repeat === 'fixed' },
-         { name: 'repInfo', type: 'note', html: 'Das <b>Datum oben ist das Startdatum</b> (erste Buchung). Danach wird automatisch an diesem Tag gebucht – bis zum Enddatum. Liegt das Startdatum in der Vergangenheit, werden die verpassten Monate nachgebucht. Ändern kannst du ihn unter <b>Mehr → Daueraufträge</b>.', show: v => v.repeat === 'fixed' }]),
+         { name: 'repInfo', type: 'note', html: 'Ab dem <b>Startdatum</b> wird immer am <b>Ausführungstag</b> automatisch gebucht – bis zum Enddatum. Beispiel Sparplan: Start 01.12., Ausführungstag 4. → Buchungen am 04.12., 04.01., 04.02. … Liegt der Start in der Vergangenheit, werden verpasste Ausführungen nachgebucht. Gibt es den Tag in einem Monat nicht (z. B. 31.), wird am Monatsletzten gebucht.', show: v => v.repeat === 'fixed' }]),
   ], v => {
     need(v.amount > 0, 'Bitte einen Betrag größer als 0 eingeben.');
     need(/^\d{4}-\d{2}-\d{2}$/.test(v.date), 'Bitte ein Datum wählen.');
@@ -887,20 +901,24 @@ function txForm(t, preset) {
       need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
       Object.assign(rec, { acc: v.from, toAcc: v.invTo });
     } else Object.assign(rec, { acc: v.acc, cat: v.cat });
-    let made = null;
-    if (!linked && v.repeat === 'fixed') {
+    if (isNew && v.repeat === 'fixed') {
+      // Dauerauftrag: Buchungen entstehen automatisch an den Ausführungstagen
       need(!v.end || v.end >= rec.date, 'Das Enddatum muss nach dem Startdatum liegen.');
       const name = v.note || (rec.kind === 'invest' ? 'Sparplan' : rec.kind === 'transfer' ? 'Umbuchung' : catById(rec.cat)?.name) || 'Dauerauftrag';
-      made = { id: uid(), name, amount: rec.amount, kind: rec.kind, every: +v.every || 1, day: +rec.date.slice(8, 10), cat: rec.cat, acc: rec.acc, toAcc: rec.toAcc, active: true, start: ymOf(rec.date), last: ymOf(rec.date), end: v.end || null };
+      const day = +v.runDay || +rec.date.slice(8, 10);
+      const made = { id: uid(), name, amount: rec.amount, kind: rec.kind, every: +v.every || 1, day, cat: rec.cat, acc: rec.acc, toAcc: rec.toAcc, active: true, from: rec.date, start: firstRunYm(rec.date, day), last: null, end: v.end || null };
+      need(!made.end || fixedStartISO(made) <= made.end, 'Zwischen Start- und Enddatum liegt kein Ausführungstag.');
       D.fixed.push(made);
-      rec.fixed = made.id;
-      if (!rec.note) rec.note = name;
+      const n = bookRecurring() ? D.tx.filter(x => x.fixed === made.id).length : 0;
+      persist(); render();
+      const next = nextRunISO(made);
+      toast(`🔁 Dauerauftrag angelegt ✓ ${n ? `${n}× bis heute gebucht` : ''}${n && next ? ' · ' : ''}${next ? `nächste Ausführung ${shortDate(next)}` : ''}`);
+      return;
     }
     if (isNew) D.tx.push(rec); else D.tx[D.tx.findIndex(x => x.id === t.id)] = rec;
     UI.month = ymOf(rec.date);
-    const caught = made && bookRecurring();
     persist(); render();
-    toast(made ? `🔁 Dauerauftrag angelegt ✓${caught ? ' – verpasste Monate nachgebucht' : ''}` : isNew ? 'Gebucht ✓' : 'Gespeichert ✓');
+    toast(isNew ? 'Gebucht ✓' : 'Gespeichert ✓');
   }, {
     extra: linked ? { label: '🔁 Dauerauftrag bearbeiten', onClick: () => fixedForm(linked) } : undefined,
     ...(isNew ? {} : { onDelete: () => { if (!confirm(linked ? 'Nur diese eine Buchung löschen? (Der Dauerauftrag läuft weiter.)' : 'Buchung löschen?')) return false; D.tx = D.tx.filter(x => x.id !== t.id); persist(); render(); } }),
@@ -1013,9 +1031,10 @@ function fixedForm(fx) {
     { name: 'name', label: 'Bezeichnung', value: fx.name, placeholder: 'z. B. Miete, Netflix, Gehalt, MSCI World', max: 60 },
     { name: 'amount', label: 'Betrag in €', type: 'money', value: fx.amount },
     { name: 'every', label: 'Rhythmus', type: 'select', value: fx.every, options: Object.entries(INTERVALS) },
-    { name: 'startDate', label: 'Startdatum (erste Buchung)', type: 'date', value: fixedStartISO(fx) },
+    { name: 'startDate', label: 'Startdatum (ab wann)', type: 'date', value: fx.from || fixedStartISO(fx) },
+    { name: 'runDay', label: 'Ausführungstag', type: 'select', value: fx.day, options: DAY_OPTIONS },
     { name: 'end', label: 'Enddatum (optional – leer = unbegrenzt)', type: 'date', value: fx.end || '' },
-    { name: 'dateInfo', type: 'note', html: 'Gebucht wird immer am Tag des Startdatums. Gibt es den Tag in einem Monat nicht (z. B. 31.), wird am Monatsletzten gebucht.' },
+    { name: 'dateInfo', type: 'note', html: 'Ab dem Startdatum wird immer am Ausführungstag gebucht (z. B. Sparplan am 4. des Monats). Gibt es den Tag in einem Monat nicht (z. B. 31.), wird am Monatsletzten gebucht.' },
     { name: 'cat', label: 'Kategorie', type: 'select', value: fx.cat, options: catOptions(fx.kind === 'in' ? 'in' : 'out'), show: v => v.kind === 'in' || v.kind === 'out' },
     { name: 'acc', label: 'Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'in' || v.kind === 'out' },
     { name: 'from', label: 'Von Konto', type: 'select', value: fx.acc, options: accOptions(), show: v => v.kind === 'invest' || v.kind === 'transfer' },
@@ -1028,8 +1047,10 @@ function fixedForm(fx) {
     need(v.amount > 0, 'Bitte einen Betrag größer als 0 eingeben.');
     need(/^\d{4}-\d{2}-\d{2}$/.test(v.startDate), 'Bitte ein Startdatum wählen.');
     need(!v.end || v.end >= v.startDate, 'Das Enddatum muss nach dem Startdatum liegen.');
-    const newStart = ymOf(v.startDate);
-    let rec = { name: v.name, amount: Math.round(v.amount * 100) / 100, kind: v.kind, every: +v.every, day: +v.startDate.slice(8, 10), cat: v.cat, acc: v.acc, toAcc: undefined, active: v.active, end: v.end || null };
+    const runDay = +v.runDay;
+    const newStart = firstRunYm(v.startDate, runDay);
+    need(!v.end || `${newStart}-${pad(Math.min(runDay, daysIn(newStart)))}` <= v.end, 'Zwischen Start- und Enddatum liegt kein Ausführungstag.');
+    let rec = { name: v.name, amount: Math.round(v.amount * 100) / 100, kind: v.kind, every: +v.every, day: runDay, from: v.startDate, cat: v.cat, acc: v.acc, toAcc: undefined, active: v.active, end: v.end || null };
     if (v.kind === 'invest') {
       need(invAccs.length, 'Lege zuerst ein Depot oder Sparkonto an (Mehr → Konten).');
       need(v.from !== v.invTo, 'Bitte zwei verschiedene Konten wählen.');
